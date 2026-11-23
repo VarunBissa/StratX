@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>StratX | Professional Option Strategy Analyzer</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body class="dark-theme">
+  <!-- Top Global Command Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">STRAT<span class="accent-text">X</span></span>
+          <span class="brand-sub">OPTIONS TERMINAL</span>
+        </div>
+      </div>
+
+      <!-- Underlying & Expiry Selectors -->
+      <div class="control-group">
+        <div class="selector-box">
+          <label for="underlyingSelect">UNDERLYING</label>
+          <select id="underlyingSelect" class="styled-select"></select>
+        </div>
+
+        <div class="spot-ticker" id="spotTicker">
+          <span class="spot-label">SPOT</span>
+          <span class="spot-price" id="spotPriceDisplay">--</span>
+          <span class="spot-change" id="spotChangeDisplay">--</span>
+        </div>
+
+        <div class="selector-box">
+          <label for="expirySelect">EXPIRY</label>
+          <select id="expirySelect" class="styled-select"></select>
+        </div>
+      </div>
+
+      <!-- Quick Strategy Selector -->
+      <div class="quick-strategy-box">
+        <label for="quickStrategySelect">STRATEGY TEMPLATE</label>
+        <select id="quickStrategySelect" class="styled-select strategy-select">
+          <option value="">-- Apply Preset --</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="header-right">
+      <!-- Status Badges -->
+      <div class="status-indicators">
+        <div class="status-badge" id="angelStatusBadge" title="Click to configure Angel One API">
+          <span class="status-dot"></span>
+          <span class="status-name">Angel One:</span>
+          <span class="status-val" id="angelStatusText">Detecting...</span>
+        </div>
+
+        <div class="status-badge" id="geminiStatusBadge" title="Click to configure Gemini API">
+          <span class="status-dot"></span>
+          <span class="status-name">Gemini AI:</span>
+          <span class="status-val" id="geminiStatusText">Detecting...</span>
+        </div>
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="header-actions">
+        <button id="btnSettingsModal" class="btn-icon" title="API Settings & Keys">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <button id="btnToggleAiPanel" class="btn-ai-toggle" title="Toggle AI Copilot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a10 10 0 1 0 10 10H12V2z"/><path d="M12 12 2.1 10.55"/></svg>
+          <span class="ai-btn-text">AI Copilot</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Viewport Workspace -->
+  <main class="terminal-workspace">
+    <!-- Center/Primary Trading Workspace -->
+    <section class="main-terminal-pane" id="mainTerminalPane">
+      <!-- Navigation Tabs -->
+      <nav class="terminal-tabs">
+        <button class="tab-btn active" data-tab="tab-strategy">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+          Strategy Analyzer & Payoff
+        </button>
+        <button class="tab-btn" data-tab="tab-option-chain">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/></svg>
+          Live Option Chain
+        </button>
+        <button class="tab-btn" data-tab="tab-greeks">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 9.17 4.24-4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="m9.17 14.83-4.24 4.24"/></svg>
+          Greeks & Risk Matrix
+        </button>
+      </nav>
+
+      <!-- TAB 1: STRATEGY ANALYZER & PAYOFF -->
+      <div class="tab-content active" id="tab-strategy">
+        <!-- Top Metrics KPI Banner -->
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <span class="metric-title">MAX PROFIT</span>
+            <span class="metric-value text-success" id="kpiMaxProfit">₹0</span>
+            <span class="metric-sub" id="kpiMaxProfitSub">At Expiry</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-title">MAX LOSS</span>
+            <span class="metric-value text-danger" id="kpiMaxLoss">₹0</span>
+            <span class="metric-sub" id="kpiMaxLossSub">Risk</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-title">RISK : REWARD</span>
+            <span class="metric-value" id="kpiRiskReward">--</span>
+            <span class="metric-sub">Ratio</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-title">PROB. OF PROFIT</span>
+            <span class="metric-value text-highlight" id="kpiPop">--%</span>
+            <span class="metric-sub">POP Est.</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-title">NET PREMIUM</span>
+            <span class="metric-value" id="kpiNetPremium">₹0</span>
+            <span class="metric-sub" id="kpiNetType">Debit / Credit</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-title">BREAKEVENS</span>
+            <span class="metric-value mono" id="kpiBreakevens">None</span>
+            <span class="metric-sub">Expiry Range</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-title">NET THETA / DAY</span>
+            <span class="metric-value" id="kpiNetTheta">+₹0</span>
+            <span class="metric-sub">Time Decay</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-title">EST. MARGIN</span>
+            <span class="metric-value" id="kpiMargin">₹0</span>
+            <span class="metric-sub">Span + Exp</span>
+          </div>
+        </div>
+
+        <!-- Interactive Payoff Graph Section -->
+        <div class="chart-panel">
+          <div class="chart-header">
+            <div class="chart-title-group">
+              <span class="chart-title">PAYOFF SIMULATOR</span>
+              <div class="legend-items">
+                <span class="legend-badge legend-expiry"><span class="legend-line"></span> At Expiry</span>
+                <span class="legend-badge legend-target"><span class="legend-line dashed"></span> Target Date (T+<span id="targetDayNum">0</span>)</span>
+                <span class="legend-badge legend-spot"><span class="legend-point"></span> Current Spot</span>
+              </div>
+            </div>
+
+            <!-- Simulation Sliders -->
+            <div class="chart-controls">
+              <div class="slider-control">
+                <label for="sliderDays">Target Date: <strong id="lblSliderDays">T + 0 Days</strong></label>
+                <input type="range" id="sliderDays" min="0" max="30" value="0" step="1">
+              </div>
+              <div class="slider-control">
+                <label for="sliderIv">IV Shift: <strong id="lblSliderIv">0%</strong></label>
+                <input type="range" id="sliderIv" min="-30" max="30" value="0" step="1">
+              </div>
+              <button id="btnResetSimulation" class="btn-sm" title="Reset Sliders">Reset</button>
+            </div>
+          </div>
+
+          <div class="canvas-container">
+            <canvas id="payoffCanvas"></canvas>
+            <div id="chartTooltip" class="chart-tooltip"></div>
+          </div>
+        </div>
+
+        <!-- Strategy Legs Table -->
+        <div class="legs-panel">
+          <div class="legs-header">
+            <div class="legs-title-row">
+              <h3>ACTIVE STRATEGY LEGS (<span id="legsCount">0</span>)</h3>
+              <div class="legs-header-actions">
+                <button id="btnClearAllLegs" class="btn-sm btn-danger-outline">Clear All</button>
+              </div>
+            </div>
+
+            <!-- Quick Add Leg Bar -->
+            <div class="quick-add-bar">
+              <span class="bar-label">QUICK ADD:</span>
+              <select id="quickLegAction" class="styled-select-sm">
+                <option value="BUY">BUY</option>
+                <option value="SELL">SELL</option>
+              </select>
+              <select id="quickLegType" class="styled-select-sm">
+                <option value="CE">CALL (CE)</option>
+                <option value="PE">PUT (PE)</option>
+              </select>
+              <input type="number" id="quickLegStrike" class="styled-input-sm" placeholder="Strike (e.g. 24500)" step="50">
+              <input type="number" id="quickLegPrice" class="styled-input-sm" placeholder="Premium ₹" step="0.5">
+              <input type="number" id="quickLegLots" class="styled-input-sm" value="1" min="1" max="100" placeholder="Lots">
+              <button id="btnQuickAddLeg" class="btn-sm btn-primary">+ Add Leg</button>
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table class="styled-table legs-table" id="legsTable">
+              <thead>
+                <tr>
+                  <th>STATUS</th>
+                  <th>ACTION</th>
+                  <th>TYPE</th>
+                  <th>STRIKE</th>
+                  <th>EXPIRY</th>
+                  <th>LOTS</th>
+                  <th>QTY</th>
+                  <th>ENTRY PRICE</th>
+                  <th>IV</th>
+                  <th>DELTA</th>
+                  <th>THETA</th>
+                  <th>VEGA</th>
+                  <th>ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="legsTableBody">
+                <tr class="empty-row">
+                  <td colspan="13">No strategy legs added. Select a template above, pick from the Option Chain, or ask the AI Copilot.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: LIVE OPTION CHAIN -->
+      <div class="tab-content" id="tab-option-chain">
+        <div class="chain-header-bar">
+          <div class="chain-stats-strip">
+            <div class="chain-stat">PCR: <strong id="chainPcrDisplay">--</strong></div>
+            <div class="chain-stat">Max Pain: <strong id="chainMaxPainDisplay">--</strong></div>
+            <div class="chain-stat">Total Call OI: <strong id="chainTotalCeOi">--</strong></div>
+            <div class="chain-stat">Total Put OI: <strong id="chainTotalPeOi">--</strong></div>
+          </div>
+          <div class="chain-controls">
+            <label><input type="checkbox" id="chkShowGreeks" checked> Show Greeks</label>
+            <button id="btnRefreshChain" class="btn-sm" title="Refresh Market Feed">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        <div class="table-responsive chain-table-container">
+          <table class="styled-table chain-table" id="optionChainTable">
+            <thead>
+              <tr class="chain-super-header">
+                <th colspan="7" class="call-header">CALLS (CE)</th>
+                <th class="strike-header">STRIKE</th>
+                <th colspan="7" class="put-header">PUTS (PE)</th>
+              </tr>
+              <tr class="chain-sub-header">
+                <!-- Calls -->
+                <th>OI</th>
+                <th>CHG OI</th>
+                <th>VOL</th>
+                <th>IV %</th>
+                <th class="col-greek">DELTA</th>
+                <th class="col-greek">THETA</th>
+                <th>LTP (TRADE)</th>
+                <!-- Strike -->
+                <th>STRIKE</th>
+                <!-- Puts -->
+                <th>LTP (TRADE)</th>
+                <th class="col-greek">DELTA</th>
+                <th class="col-greek">THETA</th>
+                <th>IV %</th>
+                <th>VOL</th>
+                <th>CHG OI</th>
+                <th>OI</th>
+              </tr>
+            </thead>
+            <tbody id="optionChainTableBody">
+              <tr>
+                <td colspan="15" class="loading-cell">Loading live option chain...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 3: GREEKS & RISK MATRIX -->
+      <div class="tab-content" id="tab-greeks">
+        <div class="greeks-dashboard">
+          <div class="greeks-summary-grid">
+            <div class="greek-card">
+              <div class="greek-sym">&Delta;</div>
+              <div class="greek-info">
+                <span class="greek-name">NET DELTA</span>
+                <span class="greek-val" id="netDeltaVal">0.00</span>
+                <span class="greek-desc">Spot Sensitivity (₹/pt)</span>
+              </div>
+            </div>
+            <div class="greek-card">
+              <div class="greek-sym">&Gamma;</div>
+              <div class="greek-info">
+                <span class="greek-name">NET GAMMA</span>
+                <span class="greek-val" id="netGammaVal">0.0000</span>
+                <span class="greek-desc">Delta Acceleration</span>
+              </div>
+            </div>
+            <div class="greek-card">
+              <div class="greek-sym">&Theta;</div>
+              <div class="greek-info">
+                <span class="greek-name">NET THETA</span>
+                <span class="greek-val" id="netThetaVal">₹0</span>
+                <span class="greek-desc">1-Day Time Decay</span>
+              </div>
+            </div>
+            <div class="greek-card">
+              <div class="greek-sym">&nu;</div>
+              <div class="greek-info">
+                <span class="greek-name">NET VEGA</span>
+                <span class="greek-val" id="netVegaVal">₹0</span>
+                <span class="greek-desc">1% Volatility Shift</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Scenario Analysis Matrix -->
+          <div class="scenario-panel">
+            <h3>PORTFOLIO SCENARIO SIMULATION</h3>
+            <div class="table-responsive">
+              <table class="styled-table scenario-table" id="scenarioTable">
+                <thead>
+                  <tr>
+                    <th>UNDERLYING MOVE</th>
+                    <th>PROJECTED SPOT</th>
+                    <th>T+0 P&L</th>
+                    <th>T+3 P&L</th>
+                    <th>AT EXPIRY P&L</th>
+                    <th>DELTA CHANGE</th>
+                  </tr>
+                </thead>
+                <tbody id="scenarioTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Side: AI Copilot Assistant Pane -->
+    <aside class="ai-copilot-pane" id="aiCopilotPane">
+      <div class="copilot-header">
+        <div class="copilot-brand">
+          <div class="copilot-avatar">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a10 10 0 1 0 10 10H12V2z"/><path d="M12 12 2.1 10.55"/></svg>
+          </div>
+          <div>
+            <div class="copilot-name">AlphaQuant AI</div>
+            <div class="copilot-model-tag" id="copilotModelTag">Gemini 2.5 Flash</div>
+          </div>
+        </div>
+        <div class="copilot-actions">
+          <button id="btnClearChat" class="btn-icon-sm" title="Clear Chat History">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </button>
+          <button id="btnCloseAiPane" class="btn-icon-sm" title="Minimize Copilot">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Quick Action Pills -->
+      <div class="quick-prompts-tray">
+        <button class="quick-prompt-btn" data-prompt="Build an Iron Condor on NIFTY">Iron Condor</button>
+        <button class="quick-prompt-btn" data-prompt="Create a Bull Call Spread on NIFTY">Bull Call Spread</button>
+        <button class="quick-prompt-btn" data-prompt="Analyze the Greeks and risk of my current position">Analyze Risk</button>
+        <button class="quick-prompt-btn" data-prompt="Set up a Short Straddle">Short Straddle</button>
+        <button class="quick-prompt-btn" data-prompt="Clear all strategy legs">Clear Legs</button>
+      </div>
+
+      <!-- Chat Stream Messages Container -->
+      <div class="chat-messages-container" id="chatMessages">
+        <div class="chat-message assistant">
+          <div class="message-bubble">
+            <strong>Welcome to AlphaQuant Copilot.</strong><br>
+            I am your derivatives strategy copilot. I can:
+            <ul>
+              <li>Directly build and modify multi-leg option strategies</li>
+              <li>Evaluate Delta, Gamma, Theta decay, and Max Pain</li>
+              <li>Simulate volatility shifts and price scenarios</li>
+            </ul>
+            Try asking me to <em>"Build an Iron Condor on Nifty"</em> or <em>"What is the risk of my position?"</em>
+          </div>
+        </div>
+      </div>
+
+      <!-- Copilot Input Form -->
+      <div class="chat-input-area">
+        <form id="chatForm">
+          <textarea id="chatInput" placeholder="Ask AI Copilot to build strategy or analyze risk..." rows="2"></textarea>
+          <button type="submit" id="btnSendChat" class="btn-send">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          </button>
+        </form>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Settings & API Credentials Modal -->
+  <div class="modal-overlay" id="settingsModal">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div class="modal-title">API & Credentials Configuration</div>
+        <button class="btn-icon-sm" id="btnCloseSettingsModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-intro">
+          All sensitive keys are stored securely in your local <code>.env</code> file (which is git-ignored).
+          You can test and configure them below without restarting the server.
+        </p>
+
+        <form id="settingsForm">
+          <fieldset class="settings-fieldset">
+            <legend>Google Gemini AI API (Free Tier)</legend>
+            <div class="form-group">
+              <label for="cfgGeminiKey">Gemini API Key</label>
+              <input type="password" id="cfgGeminiKey" placeholder="Paste your Google AI Studio API key" class="styled-input">
+              <span class="field-hint">Get a free key from <a href="https://aistudio.google.com/" target="_blank" rel="noopener">Google AI Studio</a>.</span>
+            </div>
+            <div class="form-group">
+              <label for="cfgGeminiModel">Gemini Model</label>
+              <select id="cfgGeminiModel" class="styled-select">
+                <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended - Free Tier)</option>
+                <option value="gemini-2.0-flash">Gemini 2.0 Flash (Free Tier)</option>
+                <option value="gemini-1.5-flash">Gemini 1.5 Flash (Free Tier)</option>
+              </select>
+            </div>
+          </fieldset>
+
+          <fieldset class="settings-fieldset">
+            <legend>Angel One SmartAPI</legend>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="cfgAngelKey">SmartAPI Key</label>
+                <input type="password" id="cfgAngelKey" placeholder="Angel One API Key" class="styled-input">
+              </div>
+              <div class="form-group">
+                <label for="cfgAngelClient">Client Code</label>
+                <input type="text" id="cfgAngelClient" placeholder="e.g. S123456" class="styled-input">
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="cfgAngelPin">Trading PIN / Password</label>
+                <input type="password" id="cfgAngelPin" placeholder="4-digit PIN" class="styled-input">
+              </div>
+              <div class="form-group">
+                <label for="cfgAngelTotp">TOTP Secret Key</label>
+                <input type="password" id="cfgAngelTotp" placeholder="Base32 TOTP Secret" class="styled-input">
+              </div>
+            </div>
+            <span class="field-hint">Generate credentials on <a href="https://smartapi.angelbroking.com/" target="_blank" rel="noopener">Angel One SmartAPI Portal</a>. When empty, realistic real-time simulation runs automatically.</span>
+          </fieldset>
+
+          <div class="modal-footer">
+            <button type="button" class="btn-secondary" id="btnCancelSettings">Close</button>
+            <button type="submit" class="btn-primary" id="btnSaveSettings">Save & Test Connection</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <!-- Scripts -->
+  <script src="js/greeks.js"></script>
+  <script src="js/strategyEngine.js"></script>
+  <script src="js/chartManager.js"></script>
+  <script src="js/optionChain.js"></script>
+  <script src="js/aiAgent.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

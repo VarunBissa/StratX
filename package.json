@@ -1,0 +1,28 @@
+{
+  "name": "options-strategy-analyzer",
+  "version": "1.0.0",
+  "description": "Professional Stock Option Strategy Analyzer with Angel One SmartAPI and Gemini AI Copilot",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "keywords": [
+    "options-strategy",
+    "angel-one",
+    "smartapi",
+    "gemini-ai",
+    "greeks",
+    "black-scholes",
+    "payoff-analyzer"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "axios": "^1.7.9",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "speakeasy": "^2.0.0"
+  }
+}

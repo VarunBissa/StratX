@@ -1,0 +1,295 @@
+/**
+ * Interactive Payoff Curve Visualizer (HTML5 Canvas)
+ * Zero-dependency, ultra high performance, Retina/4K sharp.
+ */
+
+class PayoffChartManager {
+  constructor(canvasId, tooltipId) {
+    this.canvas = document.getElementById(canvasId);
+    this.tooltip = document.getElementById(tooltipId);
+    if (!this.canvas) return;
+    this.ctx = this.canvas.getContext('2d');
+    this.points = [];
+    this.spotPrice = 0;
+    this.breakevens = [];
+    this.mousePos = null;
+
+    this.initEventListeners();
+    this.resizeCanvas();
+  }
+
+  resizeCanvas() {
+    if (!this.canvas) return;
+    const rect = this.canvas.parentElement.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    this.canvas.width = rect.width * dpr;
+    this.canvas.height = rect.height * dpr;
+    this.ctx.resetTransform?.();
+    this.ctx.scale(dpr, dpr);
+    this.width = rect.width;
+    this.height = rect.height;
+    this.render();
+  }
+
+  initEventListeners() {
+    window.addEventListener('resize', () => this.resizeCanvas());
+
+    this.canvas.addEventListener('mousemove', (e) => {
+      const rect = this.canvas.getBoundingClientRect();
+      this.mousePos = {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top
+      };
+      this.render();
+    });
+
+    this.canvas.addEventListener('mouseleave', () => {
+      this.mousePos = null;
+      if (this.tooltip) this.tooltip.style.display = 'none';
+      this.render();
+    });
+  }
+
+  setData(points, spotPrice, breakevens = []) {
+    this.points = points || [];
+    this.spotPrice = spotPrice || 0;
+    this.breakevens = breakevens || [];
+    this.render();
+  }
+
+  render() {
+    if (!this.ctx || !this.width || !this.height) return;
+    const ctx = this.ctx;
+    const w = this.width;
+    const h = this.height;
+
+    ctx.clearRect(0, 0, w, h);
+
+    if (this.points.length < 2) {
+      ctx.fillStyle = '#6e7681';
+      ctx.font = '12px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Add strategy legs or select a template to visualize payoff curve', w / 2, h / 2);
+      return;
+    }
+
+    const padLeft = 60;
+    const padRight = 30;
+    const padTop = 20;
+    const padBottom = 35;
+    const plotW = w - padLeft - padRight;
+    const plotH = h - padTop - padBottom;
+
+    // Determine min/max ranges
+    const minX = this.points[0].price;
+    const maxX = this.points[this.points.length - 1].price;
+
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    this.points.forEach(pt => {
+      if (pt.pnlExpiry < minY) minY = pt.pnlExpiry;
+      if (pt.pnlExpiry > maxY) maxY = pt.pnlExpiry;
+      if (pt.pnlTarget < minY) minY = pt.pnlTarget;
+      if (pt.pnlTarget > maxY) maxY = pt.pnlTarget;
+    });
+
+    // Ensure zero is in view and add 15% margin
+    minY = Math.min(minY, 0);
+    maxY = Math.max(maxY, 0);
+    const yMargin = Math.max(500, (maxY - minY) * 0.15);
+    minY -= yMargin;
+    maxY += yMargin;
+
+    // Coordinate mapping functions
+    const mapX = (price) => padLeft + ((price - minX) / (maxX - minX)) * plotW;
+    const mapY = (pnl) => padTop + plotH - ((pnl - minY) / (maxY - minY)) * plotH;
+
+    const zeroY = mapY(0);
+
+    // 1. Draw Profit / Loss Background Shading
+    ctx.save();
+    // Profit zone above zero
+    ctx.fillStyle = 'rgba(46, 160, 67, 0.05)';
+    ctx.fillRect(padLeft, padTop, plotW, Math.max(0, zeroY - padTop));
+    // Loss zone below zero
+    ctx.fillStyle = 'rgba(248, 81, 73, 0.05)';
+    ctx.fillRect(padLeft, zeroY, plotW, Math.max(0, padTop + plotH - zeroY));
+    ctx.restore();
+
+    // 2. Draw Grid Lines
+    ctx.strokeStyle = '#21262d';
+    ctx.lineWidth = 1;
+    ctx.font = '10px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#6e7681';
+
+    // Horizontal Y Grid (5 steps)
+    const yStep = (maxY - minY) / 6;
+    for (let i = 0; i <= 6; i++) {
+      const val = Math.round(minY + i * yStep);
+      const yPos = mapY(val);
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yPos);
+      ctx.lineTo(w - padRight, yPos);
+      ctx.stroke();
+
+      ctx.textAlign = 'right';
+      ctx.fillText((val >= 0 ? '+' : '') + '₹' + val.toLocaleString('en-IN'), padLeft - 8, yPos + 3);
+    }
+
+    // Zero PnL Reference Line (Strong)
+    ctx.strokeStyle = '#30363d';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(padLeft, zeroY);
+    ctx.lineTo(w - padRight, zeroY);
+    ctx.stroke();
+
+    // Vertical X Grid (6 steps)
+    const xStep = (maxX - minX) / 6;
+    for (let i = 0; i <= 6; i++) {
+      const val = Math.round(minX + i * xStep);
+      const xPos = mapX(val);
+      ctx.beginPath();
+      ctx.moveTo(xPos, padTop);
+      ctx.lineTo(xPos, h - padBottom);
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.fillText(val.toLocaleString('en-IN'), xPos, h - padBottom + 16);
+    }
+
+    // 3. Draw Target Date Payoff Curve (Dashed Amber)
+    ctx.save();
+    ctx.strokeStyle = '#d29922';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    this.points.forEach((pt, i) => {
+      const x = mapX(pt.price);
+      const y = mapY(pt.pnlTarget);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.restore();
+
+    // 4. Draw Expiry Payoff Curve (Solid Blue / Gradient)
+    ctx.save();
+    ctx.strokeStyle = '#388bfd';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    this.points.forEach((pt, i) => {
+      const x = mapX(pt.price);
+      const y = mapY(pt.pnlExpiry);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.restore();
+
+    // 5. Draw Current Spot Price Line (Vertical White)
+    if (this.spotPrice >= minX && this.spotPrice <= maxX) {
+      const spotX = mapX(this.spotPrice);
+      ctx.save();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(spotX, padTop);
+      ctx.lineTo(spotX, h - padBottom);
+      ctx.stroke();
+
+      // Spot Marker Tag
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(spotX - 25, padTop - 14, 50, 14);
+      ctx.fillStyle = '#000000';
+      ctx.font = 'bold 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(this.spotPrice.toLocaleString('en-IN'), spotX, padTop - 3);
+      ctx.restore();
+    }
+
+    // 6. Draw Breakeven Point Markers
+    this.breakevens.forEach(be => {
+      if (be >= minX && be <= maxX) {
+        const beX = mapX(be);
+        ctx.fillStyle = '#f0883e';
+        ctx.beginPath();
+        ctx.arc(beX, zeroY, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#f0883e';
+        ctx.font = 'bold 9px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`BE ${be}`, beX, zeroY - 8);
+      }
+    });
+
+    // 7. Interactive Mouse Crosshair & Tooltip
+    if (this.mousePos && this.mousePos.x >= padLeft && this.mousePos.x <= w - padRight) {
+      const cursorX = this.mousePos.x;
+      const hoveredPrice = minX + ((cursorX - padLeft) / plotW) * (maxX - minX);
+
+      // Find closest data point
+      let closestPt = this.points[0];
+      let minDiff = Infinity;
+      this.points.forEach(pt => {
+        const diff = Math.abs(pt.price - hoveredPrice);
+        if (diff < minDiff) {
+          minDiff = diff;
+          closestPt = pt;
+        }
+      });
+
+      const ptX = mapX(closestPt.price);
+      const ptYExpiry = mapY(closestPt.pnlExpiry);
+      const ptYTarget = mapY(closestPt.pnlTarget);
+
+      // Draw vertical crosshair line
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(ptX, padTop);
+      ctx.lineTo(ptX, h - padBottom);
+      ctx.stroke();
+
+      // Dots on curves
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#388bfd';
+      ctx.beginPath();
+      ctx.arc(ptX, ptYExpiry, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#d29922';
+      ctx.beginPath();
+      ctx.arc(ptX, ptYTarget, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Position Tooltip
+      if (this.tooltip) {
+        this.tooltip.style.display = 'block';
+        const pnlExpSign = closestPt.pnlExpiry >= 0 ? '+' : '';
+        const pnlTarSign = closestPt.pnlTarget >= 0 ? '+' : '';
+        const expClass = closestPt.pnlExpiry >= 0 ? 'text-success' : 'text-danger';
+        const tarClass = closestPt.pnlTarget >= 0 ? 'text-success' : 'text-danger';
+
+        this.tooltip.innerHTML = `
+          <div><strong>Price: ₹${closestPt.price.toLocaleString('en-IN')}</strong></div>
+          <div class="${expClass}">Expiry P&L: ${pnlExpSign}₹${closestPt.pnlExpiry.toLocaleString('en-IN')}</div>
+          <div class="${tarClass}">Target P&L: ${pnlTarSign}₹${closestPt.pnlTarget.toLocaleString('en-IN')}</div>
+        `;
+
+        const tooltipX = Math.min(w - 180, Math.max(10, cursorX + 15));
+        const tooltipY = Math.max(10, this.mousePos.y - 40);
+        this.tooltip.style.left = `${tooltipX}px`;
+        this.tooltip.style.top = `${tooltipY}px`;
+      }
+    } else {
+      if (this.tooltip) this.tooltip.style.display = 'none';
+    }
+  }
+}
