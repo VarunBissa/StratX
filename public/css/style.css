@@ -201,6 +201,46 @@ html, body {
   background: var(--color-bearish-subtle);
 }
 
+.market-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  font-family: var(--font-sans);
+}
+
+.market-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.market-status-badge.open {
+  background: rgba(46, 160, 67, 0.15);
+  color: var(--color-bullish);
+  border: 1px solid rgba(46, 160, 67, 0.4);
+}
+
+.market-status-badge.open .market-status-dot {
+  background: var(--color-bullish);
+  box-shadow: 0 0 6px rgba(46, 160, 67, 0.8);
+}
+
+.market-status-badge.closed {
+  background: rgba(110, 118, 129, 0.15);
+  color: #8b949e;
+  border: 1px solid rgba(110, 118, 129, 0.3);
+}
+
+.market-status-badge.closed .market-status-dot {
+  background: #8b949e;
+}
+
 /* Status Badges */
 .status-indicators {
   display: flex;

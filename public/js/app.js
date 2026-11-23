@@ -344,15 +344,45 @@ class OptionAnalyzerApp {
     this.applyStrategyTemplate('bull_call_spread');
   }
 
+  // Check if current time is within Indian Market Hours (NSE/BSE)
+  // Monday to Friday, 09:15 AM to 03:30 PM IST (UTC+5:30)
+  isMarketOpen() {
+    const now = new Date();
+    // Convert current UTC time to IST
+    const utcTime = now.getTime() + (now.getTimezoneOffset() * 60000);
+    const ist = new Date(utcTime + (3600000 * 5.5));
+
+    const day = ist.getDay();
+    if (day === 0 || day === 6) return false; // Weekend (Sun/Sat)
+
+    const minutes = ist.getHours() * 60 + ist.getMinutes();
+    // 09:15 AM is 555 mins, 03:30 PM is 930 mins
+    return minutes >= 555 && minutes <= 930;
+  }
+
   updateSpotMetrics() {
     const spotDisplay = document.getElementById('spotPriceDisplay');
     const spotChange = document.getElementById('spotChangeDisplay');
+    const badge = document.getElementById('marketStatusBadge');
+    const text = document.getElementById('marketStatusText');
+
+    const isOpen = this.isMarketOpen();
+
+    if (badge && text) {
+      if (isOpen) {
+        badge.className = 'market-status-badge open';
+        text.textContent = 'Market Live';
+      } else {
+        badge.className = 'market-status-badge closed';
+        text.textContent = 'Market Closed';
+      }
+    }
+
     if (spotDisplay) {
       spotDisplay.textContent = `₹${this.spotPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
     }
     if (spotChange) {
-      const randChg = '+0.45%';
-      spotChange.textContent = randChg;
+      spotChange.textContent = '+0.45%';
       spotChange.className = 'spot-change up';
     }
   }
@@ -748,9 +778,24 @@ class OptionAnalyzerApp {
     }
   }
 
-  // Realistic micro-fluctuation simulation of spot price
+  // Real-time tick simulation:
+  // When market is closed (after 3:30 PM IST or weekends), spot price stays frozen at the official closing level.
   startSpotSimulation() {
-    setInterval(() => {
+    // Stop any existing interval
+    if (this.simInterval) clearInterval(this.simInterval);
+
+    // Only emulate live tick noise during market open hours (09:15 to 15:30 IST)
+    if (!this.isMarketOpen()) {
+      console.log('[MarketStatus] Indian markets (NSE/BSE) are closed. Spot price frozen at last closing price.');
+      return;
+    }
+
+    this.simInterval = setInterval(() => {
+      if (!this.isMarketOpen()) {
+        clearInterval(this.simInterval);
+        this.updateSpotMetrics();
+        return;
+      }
       const delta = (Math.random() - 0.49) * 1.5;
       this.spotPrice = parseFloat((this.spotPrice + delta).toFixed(2));
       const spotDisplay = document.getElementById('spotPriceDisplay');
