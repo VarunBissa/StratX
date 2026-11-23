@@ -119,10 +119,22 @@ app.get('*', (req, res) => {
 });
 
 // Start Express server
-app.listen(PORT, () => {
+app.listen(PORT, async () => {
   console.log(`=======================================================`);
   console.log(` Option Strategy Analyzer running on http://localhost:${PORT}`);
   console.log(` Angel One SmartAPI: ${AngelOneService.isConfigured() ? 'CONFIGURED' : 'PENDING KEYS (Simulation active)'}`);
+  if (AngelOneService.isConfigured()) {
+    try {
+      const loginRes = await AngelOneService.login();
+      if (loginRes.success) {
+        console.log(` Angel One SmartAPI: LOGIN SUCCESSFUL (Client: ${AngelOneService.clientCode})`);
+      } else {
+        console.log(` Angel One SmartAPI Login note: ${loginRes.message}`);
+      }
+    } catch (e) {
+      console.log(` Angel One SmartAPI Login error: ${e.message}`);
+    }
+  }
   console.log(` Google Gemini API:  ${geminiService.isConfigured() ? 'CONFIGURED (' + geminiService.model + ')' : 'PENDING KEY (High-grade offline agent active)'}`);
   console.log(` Responsive UI: Full-width edge-to-edge layout ready`);
   console.log(`=======================================================`);

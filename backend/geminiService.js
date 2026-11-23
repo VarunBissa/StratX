@@ -3,9 +3,9 @@ const axios = require('axios');
 class GeminiService {
   constructor() {
     this.apiKey = process.env.GEMINI_API_KEY || '';
-    // Recommended free models on Google AI Studio
-    this.model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-    this.fallbackModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+    // Recommended active free models on Google AI Studio
+    this.model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+    this.fallbackModels = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-flash-latest'];
   }
 
   isConfigured() {
@@ -284,7 +284,7 @@ Your goals:
 
         const response = await axios.post(url, requestBody, {
           headers: { 'Content-Type': 'application/json' },
-          timeout: 15000
+          timeout: 25000
         });
 
         const candidate = response.data?.candidates?.[0];
@@ -315,10 +315,8 @@ Your goals:
         };
       } catch (err) {
         console.warn(`[GeminiService] Model ${modelName} returned error:`, err.response?.data?.error?.message || err.message);
-        // If it's an API key error or quota error, log and continue to fallback or local
-        if (err.response?.status === 400 || err.response?.status === 404) {
-          continue; // try next model
-        }
+        // Continue to fallback model on any error (high demand 503, rate limits, model deprecated 400/404)
+        continue;
       }
     }
 

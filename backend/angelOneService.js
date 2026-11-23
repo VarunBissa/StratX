@@ -1,5 +1,6 @@
 const axios = require('axios');
 const speakeasy = require('speakeasy');
+const { SmartAPI } = require('smartapi-javascript');
 
 class AngelOneService {
   constructor() {
@@ -58,39 +59,20 @@ class AngelOneService {
       }
 
       console.log(`[AngelOne] Logging in for client code: ${this.clientCode}...`);
-      const response = await axios.post(
-        `${this.baseUrl}/rest/auth/partner/v1/loginByPassword`,
-        {
-          clientcode: this.clientCode,
-          password: this.pin,
-          totp: totp
-        },
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'X-UserType': 'USER',
-            'X-SourceID': 'WEB',
-            'X-ClientLocalIP': '127.0.0.1',
-            'X-ClientPublicIP': '127.0.0.1',
-            'X-MACAddress': '00:00:00:00:00:00',
-            'X-PrivateKey': this.apiKey
-          },
-          timeout: 10000
-        }
-      );
+      const smart_api = new SmartAPI({ api_key: this.apiKey });
+      const response = await smart_api.generateSession(this.clientCode, this.pin, totp);
 
-      if (response.data && response.data.status) {
-        this.jwtToken = response.data.data.jwtToken;
-        this.refreshToken = response.data.data.refreshToken;
-        this.feedToken = response.data.data.feedToken;
+      if (response && response.status && response.data) {
+        this.jwtToken = response.data.jwtToken;
+        this.refreshToken = response.data.refreshToken;
+        this.feedToken = response.data.feedToken;
         this.isAuthenticated = true;
         console.log('[AngelOne] Authentication successful!');
-        return { success: true, data: response.data.data };
+        return { success: true, data: response.data };
       } else {
         this.isAuthenticated = false;
-        console.warn('[AngelOne] Authentication failed:', response.data?.message);
-        return { success: false, message: response.data?.message || 'Authentication failed' };
+        console.warn('[AngelOne] Authentication failed:', response?.message);
+        return { success: false, message: response?.message || 'Authentication failed' };
       }
     } catch (error) {
       this.isAuthenticated = false;
