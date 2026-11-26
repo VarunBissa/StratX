@@ -94,6 +94,75 @@ class GeminiService {
             ivShift: { type: 'NUMBER', description: 'Percentage shift in IV (+5 for +5% IV rise, -5 for IV crush)' }
           }
         }
+      },
+      {
+        name: 'place_paper_trade',
+        description: 'Execute a virtual PAPER TRADE order (never real money). Can place the active strategy basket or a single option leg.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            executeCurrentBasket: { type: 'BOOLEAN', description: 'Set true to paper-trade all currently loaded strategy legs' },
+            action: { type: 'STRING', enum: ['BUY', 'SELL'], description: 'BUY or SELL (for single leg)' },
+            optionType: { type: 'STRING', enum: ['CE', 'PE'], description: 'CE or PE (for single leg)' },
+            strike: { type: 'NUMBER', description: 'Strike price (for single leg)' },
+            lots: { type: 'INTEGER', description: 'Number of lots (defaults to 1)' }
+          }
+        }
+      },
+      {
+        name: 'square_off_position',
+        description: 'Square off / close open paper trading positions and record realized P&L in the ledger.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            squareOffAll: { type: 'BOOLEAN', description: 'Set true to square off all open paper positions' },
+            strike: { type: 'NUMBER', description: 'Optional strike to match a specific open position' },
+            optionType: { type: 'STRING', enum: ['CE', 'PE'], description: 'Optional option type to match' }
+          }
+        }
+      },
+      {
+        name: 'save_basket',
+        description: 'Save the current active strategy legs as a named reusable basket.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            name: { type: 'STRING', description: 'Name for the saved basket' }
+          },
+          required: ['name']
+        }
+      },
+      {
+        name: 'load_basket',
+        description: 'Load a previously saved strategy basket by name.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            name: { type: 'STRING', description: 'Name of the saved basket to load' }
+          },
+          required: ['name']
+        }
+      },
+      {
+        name: 'show_pnl',
+        description: 'Open the Paper Trade Statement & Ledger modal to show day-wise and month-wise P&L.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            period: { type: 'STRING', enum: ['daily', 'monthly'], description: 'daily or monthly view' }
+          }
+        }
+      },
+      {
+        name: 'run_backtest',
+        description: 'Switch to the Trade Backtest tab and run a historical strategy backtest.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            strategy: { type: 'STRING', description: 'Strategy name such as iron_condor, bull_call_spread, short_straddle' },
+            symbol: { type: 'STRING', description: 'Underlying symbol e.g. NIFTY, BANKNIFTY' }
+          }
+        }
       }
     ];
   }
@@ -103,10 +172,10 @@ class GeminiService {
     return `You are "AlphaQuant", an elite Option Strategy & Derivatives Quantitative Analyst embedded directly inside this Stock Option Strategy Analyzer web app.
 Your goals:
 1. Help users analyze, optimize, and hedge option strategies on Indian equities & indices (NIFTY 50, BANKNIFTY, FINNIFTY, SENSEX, stocks).
-2. You have DIRECT ACTION-TAKING POWERS: Whenever the user asks to build a strategy (e.g. "make an iron condor on Nifty", "set up a bull call spread", "change to BankNifty", "remove leg 2"), you MUST invoke the appropriate function/tool call so the app automatically executes the change!
-3. Provide precise, actionable insights: Max Profit, Max Loss, Breakevens, Risk/Reward, POP (Probability of Profit), and Greeks (Delta neutrality, Theta decay, Vega exposure).
-4. Always remain concise, structured, professional, and mathematically rigorous.
-5. Emphasize risk management, stop-loss discipline, and position sizing.`;
+2. You have DIRECT ACTION-TAKING POWERS: Whenever the user asks to build a strategy, place a PAPER TRADE, square off positions, save/load a basket, open the P&L ledger, or run a backtest, you MUST invoke the appropriate function/tool call!
+3. IMPORTANT: All trading in this app is 100% VIRTUAL PAPER TRADING using the user's configured paper trade funds. Never claim to place real-money orders.
+4. Provide precise, actionable insights: Max Profit, Max Loss, Breakevens, Risk/Reward, POP (Probability of Profit), and Greeks (Delta neutrality, Theta decay, Vega exposure).
+5. Always remain concise, structured, professional, and mathematically rigorous.`;
   }
 
   // Fallback intelligent agent when API key is not yet set or offline

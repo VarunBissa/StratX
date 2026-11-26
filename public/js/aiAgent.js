@@ -46,6 +46,17 @@ class AiCopilotClient {
     if (btnClear) {
       btnClear.addEventListener('click', () => this.clearChat());
     }
+
+    // Allow vertical mouse wheel to scroll quick-prompt pills horizontally
+    const tray = document.querySelector('.quick-prompts-tray');
+    if (tray) {
+      tray.addEventListener('wheel', (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
+          tray.scrollLeft += e.deltaY;
+        }
+      }, { passive: false });
+    }
   }
 
   clearChat() {
@@ -76,7 +87,7 @@ class AiCopilotClient {
       // Gather current state for contextual quantitative advice
       const currentAppState = window.app ? window.app.getCurrentStateSummary() : {};
 
-      const response = await fetch('/api/ai/chat', {
+      const response = await StratXAuth.authFetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

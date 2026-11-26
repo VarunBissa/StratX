@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+  <title>Sign In | StratX Options Terminal</title>
+  <link rel="icon" type="image/svg+xml" href="/images/stratx-logo.svg">
+  <link rel="stylesheet" href="/css/auth.css">
+</head>
+<body>
+  <canvas id="authBgCanvas" class="auth-bg-canvas" aria-hidden="true"></canvas>
+  <button type="button" id="btnAuthTheme" class="auth-theme-btn" title="Toggle Dark/Light Theme" aria-label="Toggle Theme">
+    <svg id="authThemeIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+    </svg>
+  </button>
+
+  <div class="auth-shell">
+    <main class="auth-card">
+      <div class="auth-card-brand">
+        <img src="/images/stratx-logo.svg" alt="StratX" class="auth-logo-svg">
+        <div class="auth-brand-copy">
+          <div class="auth-brand-title">STRAT<span>X</span></div>
+          <div class="auth-brand-sub">OPTIONS TERMINAL</div>
+        </div>
+      </div>
+
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab active" data-view="login">Sign In</button>
+        <button type="button" class="auth-tab" data-view="register">Create Account</button>
+      </div>
+
+      <div id="authAlert" class="auth-alert hidden" role="alert"></div>
+
+      <!-- 1. LOGIN VIEW -->
+      <form id="loginForm" class="auth-form" autocomplete="on">
+        <div class="auth-heading">
+          <h1>Welcome Back</h1>
+          <p>Sign in to access live Angel One option chains &amp; your private paper trading desk.</p>
+        </div>
+
+        <div class="auth-field">
+          <label for="loginUsername">Username or Email</label>
+          <input type="text" id="loginUsername" name="username" placeholder="Enter username or email" autocomplete="username" required>
+        </div>
+
+        <div class="auth-field">
+          <label for="loginPassword">Password</label>
+          <div class="pw-wrap">
+            <input type="password" id="loginPassword" name="password" placeholder="Enter password" autocomplete="current-password" required>
+            <button type="button" class="pw-toggle" data-target="loginPassword" aria-label="Show password">Show</button>
+          </div>
+        </div>
+
+        <div class="auth-row-between">
+          <label class="auth-check">
+            <input type="checkbox" id="loginRememberMe" checked>
+            <span>Remember me (30 days)</span>
+          </label>
+          <button type="button" class="auth-link" id="btnGoForgot">Forgot password?</button>
+        </div>
+
+        <button type="submit" class="auth-submit" id="btnLoginSubmit">Sign In</button>
+      </form>
+
+      <!-- 2. REGISTER VIEW -->
+      <form id="registerForm" class="auth-form hidden" autocomplete="on">
+        <div class="auth-heading">
+          <h1>Create Trader Account</h1>
+          <p>Get your own isolated paper capital, orders, and P&amp;L ledger.</p>
+        </div>
+
+        <div id="registerStep1">
+          <div class="auth-grid-2">
+            <div class="auth-field">
+              <label for="regFirstName">First Name</label>
+              <input type="text" id="regFirstName" name="firstName" placeholder="First name" autocomplete="given-name" required>
+            </div>
+            <div class="auth-field">
+              <label for="regLastName">Last Name</label>
+              <input type="text" id="regLastName" name="lastName" placeholder="Last name" autocomplete="family-name" required>
+            </div>
+          </div>
+
+          <div class="auth-field">
+            <label for="regUsername">Username</label>
+            <input type="text" id="regUsername" name="username" placeholder="3–24 chars (letters, numbers, _)" autocomplete="username" required>
+          </div>
+
+          <div class="auth-field">
+            <label for="regEmail">Email Address</label>
+            <input type="email" id="regEmail" name="email" placeholder="you@example.com" autocomplete="email" required>
+          </div>
+
+          <div class="auth-grid-2">
+            <div class="auth-field">
+              <label for="regPassword">Password</label>
+              <div class="pw-wrap">
+                <input type="password" id="regPassword" name="password" placeholder="Min 6 chars" autocomplete="new-password" required>
+                <button type="button" class="pw-toggle" data-target="regPassword">Show</button>
+              </div>
+            </div>
+            <div class="auth-field">
+              <label for="regConfirmPassword">Confirm Password</label>
+              <div class="pw-wrap">
+                <input type="password" id="regConfirmPassword" name="confirmPassword" placeholder="Re-enter password" autocomplete="new-password" required>
+                <button type="button" class="pw-toggle" data-target="regConfirmPassword">Show</button>
+              </div>
+            </div>
+          </div>
+
+          <button type="button" class="auth-submit" id="btnRegSendOtp">Send Email OTP</button>
+        </div>
+
+        <div id="registerStep2" class="hidden">
+          <div class="otp-info-box">
+            Enter the 6-digit verification code sent to <strong id="regOtpTargetEmail"></strong>
+          </div>
+          <div class="auth-field">
+            <label for="regOtpInput">6-Digit Email OTP</label>
+            <input type="text" id="regOtpInput" inputmode="numeric" maxlength="6" pattern="\d{6}" placeholder="000000" class="otp-input">
+          </div>
+          <button type="submit" class="auth-submit" id="btnRegVerifyOtp">Verify OTP &amp; Create Account</button>
+          <div class="auth-row-between" style="margin-top: 12px;">
+            <button type="button" class="auth-link" id="btnRegBack">&larr; Edit details</button>
+            <button type="button" class="auth-link" id="btnRegResendOtp">Resend OTP</button>
+          </div>
+        </div>
+      </form>
+
+      <!-- 3. FORGOT PASSWORD VIEW -->
+      <form id="forgotForm" class="auth-form hidden">
+        <div class="auth-heading">
+          <h1>Reset Password</h1>
+          <p>Verify your registered email with a 6-digit OTP to set a new password.</p>
+        </div>
+
+        <div id="forgotStep1">
+          <div class="auth-field">
+            <label for="forgotEmail">Registered Email</label>
+            <input type="email" id="forgotEmail" placeholder="Enter your registered email" autocomplete="email" required>
+          </div>
+          <button type="button" class="auth-submit" id="btnForgotSendOtp">Send Reset OTP</button>
+        </div>
+
+        <div id="forgotStep2" class="hidden">
+          <div class="otp-info-box">
+            Reset OTP sent to <strong id="forgotOtpTargetEmail"></strong>
+          </div>
+          <div class="auth-field">
+            <label for="forgotOtpInput">6-Digit OTP</label>
+            <input type="text" id="forgotOtpInput" inputmode="numeric" maxlength="6" pattern="\d{6}" placeholder="000000" class="otp-input">
+          </div>
+          <div class="auth-field">
+            <label for="forgotNewPassword">New Password</label>
+            <div class="pw-wrap">
+              <input type="password" id="forgotNewPassword" placeholder="Min 6 chars" autocomplete="new-password">
+              <button type="button" class="pw-toggle" data-target="forgotNewPassword">Show</button>
+            </div>
+          </div>
+          <div class="auth-field">
+            <label for="forgotConfirmPassword">Confirm New Password</label>
+            <div class="pw-wrap">
+              <input type="password" id="forgotConfirmPassword" placeholder="Re-enter new password" autocomplete="new-password">
+              <button type="button" class="pw-toggle" data-target="forgotConfirmPassword">Show</button>
+            </div>
+          </div>
+          <button type="submit" class="auth-submit" id="btnForgotReset">Verify OTP &amp; Reset Password</button>
+          <div class="auth-row-between" style="margin-top: 12px;">
+            <button type="button" class="auth-link" id="btnForgotResendOtp">Resend OTP</button>
+            <button type="button" class="auth-link" id="btnBackToLogin">&larr; Back to Sign In</button>
+          </div>
+        </div>
+
+        <div id="forgotFooter1" class="auth-footer-link">
+          <button type="button" class="auth-link" id="btnBackToLogin1">&larr; Back to Sign In</button>
+        </div>
+      </form>
+    </main>
+  </div>
+
+  <script src="/js/authClient.js"></script>
+  <script src="/js/authBg.js"></script>
+  <script src="/js/auth.js"></script>
+</body>
+</html>

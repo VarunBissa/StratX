@@ -1,9 +1,40 @@
 const axios = require('axios');
+const EventEmitter = require('events');
+const fs = require('fs');
+const path = require('path');
 const speakeasy = require('speakeasy');
-const { SmartAPI } = require('smartapi-javascript');
+const { SmartAPI, WebSocketV2 } = require('smartapi-javascript');
 
-class AngelOneService {
+const DATA_DIR = path.join(__dirname, '..', 'data');
+const SCRIP_CACHE_FILE = path.join(DATA_DIR, 'scrip-master-filtered.json');
+
+const EXCHANGES = {
+  NSE: 1,
+  NFO: 2,
+  BSE: 3,
+  BFO: 4
+};
+
+// Official Angel One Exchange Tokens for Indices & Major Equities
+const DEFAULT_UNDERLYINGS = [
+  { symbol: 'NIFTY', name: 'NIFTY 50', spot: 24350.50, lotSize: 75, strikeGap: 50, exchange: 'NSE', optExchange: 'NFO', spotToken: '99926000', isIndex: true },
+  { symbol: 'BANKNIFTY', name: 'NIFTY BANK', spot: 52180.20, lotSize: 30, strikeGap: 100, exchange: 'NSE', optExchange: 'NFO', spotToken: '99926009', isIndex: true },
+  { symbol: 'FINNIFTY', name: 'NIFTY FINANCIAL', spot: 24120.00, lotSize: 65, strikeGap: 50, exchange: 'NSE', optExchange: 'NFO', spotToken: '99926037', isIndex: true },
+  { symbol: 'MIDCPNIFTY', name: 'NIFTY MID SELECT', spot: 12950.00, lotSize: 120, strikeGap: 25, exchange: 'NSE', optExchange: 'NFO', spotToken: '99926074', isIndex: true },
+  { symbol: 'SENSEX', name: 'BSE SENSEX', spot: 80150.00, lotSize: 20, strikeGap: 100, exchange: 'BSE', optExchange: 'BFO', spotToken: '99919000', isIndex: true },
+  { symbol: 'RELIANCE', name: 'Reliance Industries', spot: 1275.40, lotSize: 500, strikeGap: 10, exchange: 'NSE', optExchange: 'NFO', spotToken: '2885', isIndex: false },
+  { symbol: 'HDFCBANK', name: 'HDFC Bank Ltd', spot: 1785.60, lotSize: 550, strikeGap: 10, exchange: 'NSE', optExchange: 'NFO', spotToken: '1333', isIndex: false },
+  { symbol: 'ICICIBANK', name: 'ICICI Bank Ltd', spot: 1290.30, lotSize: 700, strikeGap: 10, exchange: 'NSE', optExchange: 'NFO', spotToken: '4963', isIndex: false },
+  { symbol: 'TCS', name: 'Tata Consultancy Services', spot: 4180.00, lotSize: 175, strikeGap: 50, exchange: 'NSE', optExchange: 'NFO', spotToken: '11536', isIndex: false },
+  { symbol: 'INFY', name: 'Infosys Ltd', spot: 1890.50, lotSize: 400, strikeGap: 20, exchange: 'NSE', optExchange: 'NFO', spotToken: '1594', isIndex: false },
+  { symbol: 'TATAMOTORS', name: 'Tata Motors Ltd', spot: 810.20, lotSize: 1425, strikeGap: 10, exchange: 'NSE', optExchange: 'NFO', spotToken: '3456', isIndex: false }
+];
+
+const SUPPORTED_SET = new Set(DEFAULT_UNDERLYINGS.map(u => u.symbol));
+
+class AngelOneService extends EventEmitter {
   constructor() {
+    super();
     this.apiKey = process.env.ANGEL_API_KEY || '';
     this.clientCode = process.env.ANGEL_CLIENT_CODE || '';
     this.pin = process.env.ANGEL_PIN || '';
@@ -12,9 +43,32 @@ class AngelOneService {
     this.refreshToken = null;
     this.feedToken = null;
     this.isAuthenticated = false;
-    this.scripMaster = null;
-    this.lastScripFetch = null;
     this.baseUrl = 'https://apiconnect.angelbroking.com';
+
+    // Rate-limiters (per client code)
+    this.lastQuoteCallMs = 0;      // Quote limit: 10 req/sec -> enforce >= 160ms spacing
+    this.lastGreekCallMs = 0;      // OptionGreek limit: 1 req/sec -> enforce >= 1100ms spacing
+    this.quoteChain = Promise.resolve();
+    this.greekChain = Promise.resolve();
+
+    // Caches
+    this.scripContracts = null;
+    this.scripLoadedAt = 0;
+    this.chainCache = new Map();
+    this.lastGoodChainCache = new Map();
+    this.greekCache = new Map();   // 60s cache for real optionGreek API anchor
+    this.spotCache = new Map();
+    this.prevCloseMap = new Map(); // token -> official previous day's close price
+    this.baselineOiMap = new Map();
+
+    // WebSocketV2 real-time streamer (multi-user reference-counted union)
+    this.wsClient = null;
+    this.wsConnected = false;
+    this.liveTickMap = new Map();  // token -> { ltp, close, oi, volume, changePct, ts }
+    this.activeChains = new Map(); // chainKey -> { spotExchCode, spotToken, optExchCode, optTokens, refCount, lastUsed }
+    this.subscribedSpotMap = new Map(); // exchCode -> Set<token>
+    this.subscribedOptMap = new Map();  // exchCode -> Set<token>
+    this.tickEmitTimer = null;
   }
 
   isConfigured() {
@@ -25,38 +79,32 @@ class AngelOneService {
     return {
       configured: this.isConfigured(),
       authenticated: this.isAuthenticated,
+      wsConnected: this.wsConnected,
       clientCode: this.clientCode ? `${this.clientCode.slice(0, 2)}***${this.clientCode.slice(-2)}` : null,
-      mode: this.isConfigured() ? (this.isAuthenticated ? 'Angel One Live' : 'Angel One (Not Connected)') : 'Simulated Real-Time Feed'
+      mode: this.isConfigured()
+        ? (this.wsConnected ? 'Angel One Live (WS)' : (this.isAuthenticated ? 'Angel One Live' : 'Angel One (Not Connected)'))
+        : 'Simulated Real-Time Feed'
     };
   }
 
-  // Generate TOTP dynamically using speakeasy
   generateTotp() {
     if (!this.totpSecret) return null;
     try {
-      // Clean secret of spaces or formatting
       const cleanSecret = this.totpSecret.replace(/\s+/g, '').toUpperCase();
-      return speakeasy.totp({
-        secret: cleanSecret,
-        encoding: 'base32'
-      });
+      return speakeasy.totp({ secret: cleanSecret, encoding: 'base32' });
     } catch (err) {
       console.error('[AngelOne] Failed to generate TOTP:', err.message);
       return null;
     }
   }
 
-  // Authenticate and generate session
   async login() {
     if (!this.isConfigured()) {
       return { success: false, message: 'Angel One credentials not configured in .env' };
     }
-
     try {
       const totp = this.generateTotp();
-      if (!totp) {
-        return { success: false, message: 'Invalid TOTP Secret. Check ANGEL_TOTP_SECRET in .env' };
-      }
+      if (!totp) return { success: false, message: 'Invalid TOTP Secret' };
 
       console.log(`[AngelOne] Logging in for client code: ${this.clientCode}...`);
       const smart_api = new SmartAPI({ api_key: this.apiKey });
@@ -68,10 +116,11 @@ class AngelOneService {
         this.feedToken = response.data.feedToken;
         this.isAuthenticated = true;
         console.log('[AngelOne] Authentication successful!');
+        this.ensureScripMaster().catch(() => {});
+        this.initWebSocket().catch(() => {});
         return { success: true, data: response.data };
       } else {
         this.isAuthenticated = false;
-        console.warn('[AngelOne] Authentication failed:', response?.message);
         return { success: false, message: response?.message || 'Authentication failed' };
       }
     } catch (error) {
@@ -82,232 +131,746 @@ class AngelOneService {
     }
   }
 
-  // Fetch quotes from Angel One API if authenticated
-  async getMarketQuote(exchange = 'NSE', symbolToken = '26000') {
-    if (!this.isAuthenticated) {
-      await this.login();
+  // -------------------------------------------------------------
+  // WebSocketV2 Real-Time Streaming (1 shared connection)
+  // -------------------------------------------------------------
+  async initWebSocket() {
+    if (!this.isAuthenticated || !this.feedToken) return;
+    if (this.wsClient && this.wsConnected) return;
+
+    try {
+      if (this.wsClient) {
+        try { this.wsClient.close(); } catch (e) { /* ignore */ }
+      }
+
+      const ws = new WebSocketV2({
+        jwttoken: this.jwtToken,
+        apikey: this.apiKey,
+        clientcode: this.clientCode,
+        feedtype: this.feedToken
+      });
+      ws.reconnection('exponential', 2000, 2);
+
+      ws.on('tick', (tick) => {
+        if (!tick || !tick.token || tick === 'pong') return;
+        const cleanToken = String(tick.token).replace(/"/g, '').trim();
+        if (!cleanToken) return;
+
+        const rawLtp = Number(tick.last_traded_price);
+        if (!Number.isFinite(rawLtp) || rawLtp <= 0) return;
+
+        const prev = this.liveTickMap.get(cleanToken) || {};
+        const ltp = parseFloat((rawLtp / 100).toFixed(2));
+        const rawClose = Number(tick.closed_price);
+        let close = prev.close || this.prevCloseMap.get(cleanToken) || 0;
+        if (Number.isFinite(rawClose) && rawClose > 0) {
+          close = parseFloat((rawClose / 100).toFixed(2));
+          this.prevCloseMap.set(cleanToken, close);
+        }
+        const changePct = close > 0 ? parseFloat((((ltp - close) / close) * 100).toFixed(2)) : (prev.changePct || 0);
+        const oi = Number(tick.open_interest) || undefined;
+        const volume = Number(tick.volume_trade_for_the_day) || undefined;
+
+        this.liveTickMap.set(cleanToken, {
+          ltp,
+          close,
+          changePct,
+          oi: oi !== undefined ? oi : prev.oi,
+          volume: volume !== undefined ? volume : prev.volume,
+          ts: Date.now()
+        });
+
+        // Coalesce rapid ticks into a 350ms broadcast
+        if (!this.tickEmitTimer) {
+          this.tickEmitTimer = setTimeout(() => {
+            this.tickEmitTimer = null;
+            this.emit('marketTick');
+          }, 350);
+        }
+      });
+
+      this.wsClient = ws;
+      await ws.connect();
+      this.wsConnected = true;
+      console.log('[AngelOne] WebSocketV2 connected for real-time streaming!');
+
+      // Re-subscribe all active chains after reconnect
+      this.subscribedSpotMap.clear();
+      this.subscribedOptMap.clear();
+      this.syncWebSocketSubscriptions();
+    } catch (err) {
+      this.wsConnected = false;
+      console.warn('[AngelOne] WebSocketV2 connection error:', err.message);
     }
-    if (!this.isAuthenticated) {
-      return null;
+  }
+
+  retainChain(chainKey) {
+    const existing = this.activeChains.get(chainKey);
+    if (existing) {
+      existing.refCount += 1;
+      existing.lastUsed = Date.now();
+    } else {
+      this.activeChains.set(chainKey, {
+        spotExchCode: null,
+        spotToken: null,
+        optExchCode: null,
+        optTokens: [],
+        refCount: 1,
+        lastUsed: Date.now()
+      });
+    }
+  }
+
+  releaseChain(chainKey) {
+    const existing = this.activeChains.get(chainKey);
+    if (!existing) return;
+    existing.refCount = Math.max(0, existing.refCount - 1);
+    existing.lastUsed = Date.now();
+    if (existing.refCount === 0) {
+      // Keep briefly for fast reconnects, prune stale unreferenced chains
+      this.pruneIdleChains();
+      this.syncWebSocketSubscriptions();
+    }
+  }
+
+  pruneIdleChains() {
+    const now = Date.now();
+    for (const [key, entry] of this.activeChains.entries()) {
+      if (entry.refCount <= 0 && (now - entry.lastUsed) > 120000) {
+        this.activeChains.delete(key);
+      }
+    }
+  }
+
+  subscribeForChain(symbol, spotExchange, spotToken, optExchange, optTokens, expiryKey = '') {
+    const spotExchCode = EXCHANGES[spotExchange];
+    const optExchCode = EXCHANGES[optExchange];
+    const chainKey = `${symbol}|${expiryKey || 'NEAREST'}`;
+
+    const existing = this.activeChains.get(chainKey);
+    const refCount = existing ? existing.refCount : 0;
+    this.activeChains.set(chainKey, {
+      spotExchCode,
+      spotToken: String(spotToken),
+      optExchCode,
+      optTokens: optTokens.map(String),
+      refCount,
+      lastUsed: Date.now()
+    });
+
+    this.pruneIdleChains();
+    this.syncWebSocketSubscriptions();
+  }
+
+  syncWebSocketSubscriptions() {
+    if (!this.wsClient || !this.wsConnected) return;
+
+    const desiredSpot = new Map();
+    const desiredOpt = new Map();
+    let totalOptTokens = 0;
+
+    // Prioritize refCount > 0 chains first, staying well within Angel One's 1,000-token WS limit
+    const orderedChains = Array.from(this.activeChains.values()).sort((a, b) => (b.refCount - a.refCount) || (b.lastUsed - a.lastUsed));
+    for (const chain of orderedChains) {
+      if (!chain.spotExchCode || !chain.spotToken) continue;
+      if (!desiredSpot.has(chain.spotExchCode)) desiredSpot.set(chain.spotExchCode, new Set());
+      desiredSpot.get(chain.spotExchCode).add(chain.spotToken);
+
+      if (chain.optExchCode && Array.isArray(chain.optTokens)) {
+        if (!desiredOpt.has(chain.optExchCode)) desiredOpt.set(chain.optExchCode, new Set());
+        const targetSet = desiredOpt.get(chain.optExchCode);
+        for (const t of chain.optTokens) {
+          if (totalOptTokens >= 900) break;
+          if (!targetSet.has(t)) {
+            targetSet.add(t);
+            totalOptTokens += 1;
+          }
+        }
+      }
+    }
+
+    const diffAndApply = (desiredMap, currentMap, mode, tag) => {
+      // Unsubscribe removed tokens
+      for (const [exch, curSet] of currentMap.entries()) {
+        const desSet = desiredMap.get(exch) || new Set();
+        const toUnsub = Array.from(curSet).filter(t => !desSet.has(t));
+        if (toUnsub.length > 0) {
+          try {
+            this.wsClient.fetchData({ correlationID: `unsub_${tag}_${exch}`, action: 0, mode, exchangeType: exch, tokens: toUnsub });
+          } catch (e) {}
+          toUnsub.forEach(t => curSet.delete(t));
+        }
+      }
+      // Subscribe newly added tokens
+      for (const [exch, desSet] of desiredMap.entries()) {
+        if (!currentMap.has(exch)) currentMap.set(exch, new Set());
+        const curSet = currentMap.get(exch);
+        const toSub = Array.from(desSet).filter(t => !curSet.has(t));
+        if (toSub.length > 0) {
+          try {
+            this.wsClient.fetchData({ correlationID: `sub_${tag}_${exch}`, action: 1, mode, exchangeType: exch, tokens: toSub });
+            toSub.forEach(t => curSet.add(t));
+          } catch (err) {
+            console.warn(`[AngelOne] WS subscribe (${tag}) error:`, err.message);
+          }
+        }
+      }
+    };
+
+    diffAndApply(desiredSpot, this.subscribedSpotMap, 2, 'spot');
+    diffAndApply(desiredOpt, this.subscribedOptMap, 3, 'opts');
+  }
+
+  getAuthHeaders() {
+    return {
+      'Authorization': `Bearer ${this.jwtToken}`,
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-UserType': 'USER',
+      'X-SourceID': 'WEB',
+      'X-ClientLocalIP': '127.0.0.1',
+      'X-ClientPublicIP': '127.0.0.1',
+      'X-MACAddress': '00:00:00:00:00:00',
+      'X-PrivateKey': this.apiKey
+    };
+  }
+
+  scheduleQuoteCall(fn) {
+    this.quoteChain = this.quoteChain.then(async () => {
+      const wait = Math.max(0, 160 - (Date.now() - this.lastQuoteCallMs));
+      if (wait > 0) await new Promise(r => setTimeout(r, wait));
+      this.lastQuoteCallMs = Date.now();
+      return fn();
+    });
+    return this.quoteChain;
+  }
+
+  scheduleGreekCall(fn) {
+    this.greekChain = this.greekChain.then(async () => {
+      const wait = Math.max(0, 1100 - (Date.now() - this.lastGreekCallMs));
+      if (wait > 0) await new Promise(r => setTimeout(r, wait));
+      this.lastGreekCallMs = Date.now();
+      return fn();
+    });
+    return this.greekChain;
+  }
+
+  async fetchQuotesBatch(exchangeTokens) {
+    if (!this.isAuthenticated) await this.login();
+    if (!this.isAuthenticated) return [];
+
+    return this.scheduleQuoteCall(async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await axios.post(
+            `${this.baseUrl}/rest/secure/angelbroking/market/v1/quote`,
+            { mode: 'FULL', exchangeTokens },
+            { headers: this.getAuthHeaders(), timeout: 8000 }
+          );
+          if (res.data?.status && res.data?.data?.fetched) {
+            return res.data.data.fetched;
+          }
+          if (res.data?.errorcode === 'AG8001' || res.data?.message?.toLowerCase().includes('token')) {
+            await this.login();
+          }
+          return [];
+        } catch (err) {
+          console.warn(`[AngelOne] Quote batch attempt ${attempt + 1} error:`, err.response?.data?.message || err.message);
+          if (attempt === 0) await new Promise(r => setTimeout(r, 500));
+        }
+      }
+      return [];
+    });
+  }
+
+  // Fetch & cache real Option Greeks from Angel One (60s cache, <= 1 req/sec)
+  async fetchOptionGreeks(symbol, expiryFormatted) {
+    if (!this.isAuthenticated) return [];
+    const cleanExpiry = String(expiryFormatted || '').replace(/-/g, '').toUpperCase();
+    if (!cleanExpiry) return [];
+
+    const cacheKey = `${symbol.toUpperCase()}|${cleanExpiry}`;
+    const cached = this.greekCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < 60000) {
+      return cached.data;
+    }
+
+    return this.scheduleGreekCall(async () => {
+      try {
+        const res = await axios.post(
+          `${this.baseUrl}/rest/secure/angelbroking/marketData/v1/optionGreek`,
+          { name: symbol.toUpperCase(), expirydate: cleanExpiry },
+          { headers: this.getAuthHeaders(), timeout: 8000 }
+        );
+        if (res.data?.status && Array.isArray(res.data?.data)) {
+          this.greekCache.set(cacheKey, { ts: Date.now(), data: res.data.data });
+          return res.data.data;
+        }
+        return cached?.data || [];
+      } catch (err) {
+        console.warn('[AngelOne] OptionGreek error:', err.response?.data?.message || err.message);
+        return cached?.data || [];
+      }
+    });
+  }
+
+  async ensureScripMaster() {
+    const TWELVE_HOURS = 12 * 60 * 60 * 1000;
+    if (this.scripContracts && (Date.now() - this.scripLoadedAt) < TWELVE_HOURS) {
+      return this.scripContracts;
+    }
+
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+
+    if (fs.existsSync(SCRIP_CACHE_FILE)) {
+      try {
+        const stat = fs.statSync(SCRIP_CACHE_FILE);
+        if ((Date.now() - stat.mtimeMs) < TWELVE_HOURS) {
+          const cached = JSON.parse(fs.readFileSync(SCRIP_CACHE_FILE, 'utf8'));
+          if (Array.isArray(cached) && cached.length > 0) {
+            this.scripContracts = cached;
+            this.scripLoadedAt = stat.mtimeMs;
+            return this.scripContracts;
+          }
+        }
+      } catch (e) { /* re-download */ }
     }
 
     try {
-      const response = await axios.post(
-        `${this.baseUrl}/rest/secure/angelbroking/market/v1/quote`,
-        {
-          mode: 'FULL',
-          exchangeTokens: {
-            [exchange]: [symbolToken]
-          }
-        },
-        {
-          headers: {
-            'Authorization': `Bearer ${this.jwtToken}`,
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'X-UserType': 'USER',
-            'X-SourceID': 'WEB',
-            'X-ClientLocalIP': '127.0.0.1',
-            'X-ClientPublicIP': '127.0.0.1',
-            'X-MACAddress': '00:00:00:00:00:00',
-            'X-PrivateKey': this.apiKey
-          },
-          timeout: 5000
-        }
+      console.log('[AngelOne] Downloading OpenAPIScripMaster.json (daily cache)...');
+      const res = await axios.get(
+        'https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json',
+        { timeout: 30000 }
       );
+      if (Array.isArray(res.data)) {
+        const filtered = res.data
+          .filter(item =>
+            (item.exch_seg === 'NFO' || item.exch_seg === 'BFO') &&
+            (item.instrumenttype === 'OPTIDX' || item.instrumenttype === 'OPTSTK') &&
+            SUPPORTED_SET.has(item.name)
+          )
+          .map(item => ({
+            token: item.token,
+            symbol: item.symbol,
+            name: item.name,
+            expiry: item.expiry,
+            strike: Math.round(Number(item.strike) / 100),
+            lotsize: Number(item.lotsize) || 1,
+            exch_seg: item.exch_seg,
+            optType: item.symbol.endsWith('CE') ? 'CE' : (item.symbol.endsWith('PE') ? 'PE' : '')
+          }))
+          .filter(c => c.optType === 'CE' || c.optType === 'PE');
 
-      if (response.data && response.data.status && response.data.data) {
-        return response.data.data.fetched?.[0] || null;
+        fs.writeFileSync(SCRIP_CACHE_FILE, JSON.stringify(filtered), 'utf8');
+        this.scripContracts = filtered;
+        this.scripLoadedAt = Date.now();
+        console.log(`[AngelOne] Cached ${filtered.length} option contracts from Scrip Master.`);
+        return this.scripContracts;
       }
-      return null;
-    } catch (error) {
-      console.error('[AngelOne] Market quote error:', error.message);
-      return null;
+    } catch (err) {
+      console.warn('[AngelOne] Failed to download Scrip Master:', err.message);
     }
+    return this.scripContracts || [];
+  }
+
+  async getLiveUnderlyings() {
+    if (!this.isAuthenticated) await this.login();
+    if (!this.isAuthenticated) {
+      return DEFAULT_UNDERLYINGS.map(u => ({ ...u, changePct: 0, dataSource: 'Simulated' }));
+    }
+
+    const nseTokens = DEFAULT_UNDERLYINGS.filter(u => u.exchange === 'NSE').map(u => u.spotToken);
+    const bseTokens = DEFAULT_UNDERLYINGS.filter(u => u.exchange === 'BSE').map(u => u.spotToken);
+
+    const fetched = await this.fetchQuotesBatch({ NSE: nseTokens, BSE: bseTokens });
+    const byToken = new Map();
+    fetched.forEach(q => {
+      if (q.symbolToken) byToken.set(String(q.symbolToken), q);
+    });
+
+    return DEFAULT_UNDERLYINGS.map(u => {
+      const wsTick = this.liveTickMap.get(String(u.spotToken));
+      const q = byToken.get(String(u.spotToken));
+      if (wsTick && wsTick.ltp > 0) {
+        this.spotCache.set(u.symbol, { ts: Date.now(), ltp: wsTick.ltp, changePct: wsTick.changePct });
+        return { ...u, spot: wsTick.ltp, changePct: wsTick.changePct, dataSource: 'Angel One Live' };
+      }
+      if (q && Number(q.ltp) > 0) {
+        const ltp = Number(q.ltp);
+        const close = Number(q.close) || ltp;
+        if (Number(q.close) > 0) this.prevCloseMap.set(String(u.spotToken), Number(q.close));
+        const changePct = close > 0 ? parseFloat((((ltp - close) / close) * 100).toFixed(2)) : (Number(q.percentChange) || 0);
+        this.spotCache.set(u.symbol, { ts: Date.now(), ltp, changePct });
+        return { ...u, spot: ltp, changePct, dataSource: 'Angel One Live' };
+      }
+      const cached = this.spotCache.get(u.symbol);
+      return {
+        ...u,
+        spot: cached?.ltp || u.spot,
+        changePct: cached?.changePct || 0,
+        dataSource: cached ? 'Angel One Cached' : 'Simulated'
+      };
+    });
+  }
+
+  parseScripExpiry(expStr) {
+    const m = /^(\d{2})([A-Z]{3})(\d{4})$/i.exec(String(expStr || '').trim());
+    if (!m) return null;
+    const months = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
+    const month = months[m[2].toUpperCase()];
+    if (month === undefined) return null;
+    return {
+      dateObj: new Date(Date.UTC(parseInt(m[3], 10), month, parseInt(m[1], 10), 10, 0, 0)),
+      formatted: `${m[1]}-${m[2].toUpperCase()}-${m[3]}`,
+      raw: `${m[1]}${m[2].toUpperCase()}${m[3]}`
+    };
+  }
+
+  // Build Option Chain using WebSocketV2 live ticks (if active) + REST fallback + calibrated fractional DTE Greeks
+  async getLiveOptionChain(symbol, requestedExpiry = '', preferWsOnly = false) {
+    const upperSym = (symbol || 'NIFTY').toUpperCase();
+    const cacheKey = `${upperSym}|${requestedExpiry || 'NEAREST'}`;
+
+    if (!preferWsOnly) {
+      const cached = this.chainCache.get(cacheKey);
+      if (cached && (Date.now() - cached.ts) < 10000) {
+        return cached.data;
+      }
+    }
+
+    if (!this.isAuthenticated) await this.login();
+    if (!this.isAuthenticated) {
+      const stale = this.lastGoodChainCache.get(cacheKey) || this.lastGoodChainCache.get(`${upperSym}|NEAREST`);
+      if (stale) return { ...stale, stale: true, dataSource: 'Angel One Cached (Reconnecting)' };
+      return generateSimulatedOptionChain(upperSym, requestedExpiry);
+    }
+
+    const underlying = DEFAULT_UNDERLYINGS.find(u => u.symbol === upperSym) || DEFAULT_UNDERLYINGS[0];
+
+    // Prefer live WebSocketV2 spot tick if fresh, else REST quote
+    let spot = 0;
+    let changePct = 0;
+    const wsSpot = this.liveTickMap.get(String(underlying.spotToken));
+    if (wsSpot && (Date.now() - wsSpot.ts) < 30000) {
+      spot = wsSpot.ltp;
+      const knownClose = this.prevCloseMap.get(String(underlying.spotToken)) || wsSpot.close;
+      changePct = knownClose > 0 ? parseFloat((((spot - knownClose) / knownClose) * 100).toFixed(2)) : wsSpot.changePct;
+    } else {
+      const spotQuotes = await this.fetchQuotesBatch({ [underlying.exchange]: [underlying.spotToken] });
+      const spotQ = spotQuotes[0];
+      if (!spotQ || !Number(spotQ.ltp)) {
+        const stale = this.lastGoodChainCache.get(cacheKey) || this.lastGoodChainCache.get(`${upperSym}|NEAREST`);
+        if (stale) return { ...stale, stale: true, dataSource: 'Angel One Cached (Reconnecting)' };
+        return generateSimulatedOptionChain(upperSym, requestedExpiry);
+      }
+      spot = Number(spotQ.ltp);
+      const prevClose = Number(spotQ.close) || spot;
+      if (Number(spotQ.close) > 0) this.prevCloseMap.set(String(underlying.spotToken), Number(spotQ.close));
+      changePct = prevClose > 0 ? parseFloat((((spot - prevClose) / prevClose) * 100).toFixed(2)) : 0;
+    }
+    this.spotCache.set(upperSym, { ts: Date.now(), ltp: spot, changePct });
+
+    const contracts = await this.ensureScripMaster();
+    const symContracts = contracts.filter(c => c.name === upperSym);
+    if (symContracts.length === 0) {
+      return generateSimulatedOptionChain(upperSym, requestedExpiry, spot, changePct);
+    }
+
+    const nowMs = Date.now();
+    const expMap = new Map();
+    symContracts.forEach(c => {
+      const parsed = this.parseScripExpiry(c.expiry);
+      if (parsed && parsed.dateObj.getTime() >= nowMs - 6 * 3600 * 1000) {
+        if (!expMap.has(parsed.formatted)) {
+          const exactDays = Math.max(0.01, (parsed.dateObj.getTime() - nowMs) / (1000 * 60 * 60 * 24));
+          expMap.set(parsed.formatted, {
+            date: parsed.dateObj.toISOString().split('T')[0],
+            formatted: parsed.formatted,
+            raw: parsed.raw,
+            daysToExpiry: Math.max(1, Math.ceil(exactDays)),
+            exactDaysToExpiry: parseFloat(exactDays.toFixed(4)),
+            ts: parsed.dateObj.getTime()
+          });
+        }
+      }
+    });
+
+    const availableExpiries = Array.from(expMap.values()).sort((a, b) => a.ts - b.ts).slice(0, 6);
+    if (availableExpiries.length === 0) {
+      return generateSimulatedOptionChain(upperSym, requestedExpiry, spot, changePct);
+    }
+
+    const matchedExpiry = availableExpiries.find(e => e.formatted === requestedExpiry || e.raw === requestedExpiry) || availableExpiries[0];
+
+    const expContracts = symContracts.filter(c => {
+      const p = this.parseScripExpiry(c.expiry);
+      return p && p.formatted === matchedExpiry.formatted;
+    });
+
+    const uniqueStrikes = Array.from(new Set(expContracts.map(c => c.strike))).sort((a, b) => a - b);
+    let atmStrike = uniqueStrikes[0] || Math.round(spot / underlying.strikeGap) * underlying.strikeGap;
+    let minDist = Infinity;
+    uniqueStrikes.forEach(s => {
+      const d = Math.abs(s - spot);
+      if (d < minDist) { minDist = d; atmStrike = s; }
+    });
+
+    const atmIdx = Math.max(0, uniqueStrikes.indexOf(atmStrike));
+    const startIdx = Math.max(0, atmIdx - 12);
+    const endIdx = Math.min(uniqueStrikes.length - 1, atmIdx + 12);
+    const selectedStrikes = uniqueStrikes.slice(startIdx, endIdx + 1);
+    const strikeSet = new Set(selectedStrikes);
+
+    const targetContracts = expContracts.filter(c => strikeSet.has(c.strike));
+    const tokens = targetContracts.map(c => c.token);
+
+    // Subscribe WebSocketV2 to these exact tokens for sub-second updates (multi-chain safe)
+    this.subscribeForChain(upperSym, underlying.exchange, underlying.spotToken, underlying.optExchange, tokens, matchedExpiry.formatted);
+
+    // Fetch REST quotes only for initial fill or when WS ticks are not yet populated
+    const quoteByToken = new Map();
+    const needRestQuotes = !preferWsOnly || tokens.some(t => !this.liveTickMap.has(String(t)));
+    if (needRestQuotes) {
+      for (let i = 0; i < tokens.length; i += 50) {
+        const chunk = tokens.slice(i, i + 50);
+        const batchRes = await this.fetchQuotesBatch({ [underlying.optExchange]: chunk });
+        batchRes.forEach(q => {
+          if (q.symbolToken) quoteByToken.set(String(q.symbolToken), q);
+        });
+      }
+    }
+
+    // Fetch / read 60s-cached real Option Greeks from Angel One
+    const apiGreeks = await this.fetchOptionGreeks(upperSym, matchedExpiry.formatted);
+    const greekMap = new Map();
+    apiGreeks.forEach(g => {
+      const strikeNum = Math.round(Number(g.strikePrice));
+      const optType = (g.optionType || '').toUpperCase();
+      if (strikeNum && optType) {
+        greekMap.set(`${strikeNum}|${optType}`, g);
+      }
+    });
+
+    let totalCeOi = 0;
+    let totalPeOi = 0;
+    // Calibrated exact fractional time-to-expiry (matches Angel One optionGreek)
+    const exactT = Math.max(0.0005, matchedExpiry.exactDaysToExpiry / 365);
+    const r = 0.07;
+    const lotSize = targetContracts[0]?.lotsize || underlying.lotSize;
+
+    const rows = selectedStrikes.map(strike => {
+      const ceC = targetContracts.find(c => c.strike === strike && c.optType === 'CE');
+      const peC = targetContracts.find(c => c.strike === strike && c.optType === 'PE');
+      const ceQ = ceC ? quoteByToken.get(String(ceC.token)) : null;
+      const peQ = peC ? quoteByToken.get(String(peC.token)) : null;
+      const ceWs = ceC ? this.liveTickMap.get(String(ceC.token)) : null;
+      const peWs = peC ? this.liveTickMap.get(String(peC.token)) : null;
+      const ceG = greekMap.get(`${strike}|CE`);
+      const peG = greekMap.get(`${strike}|PE`);
+
+      const ceOi = Number(ceWs?.oi ?? ceQ?.opnInterest) || 0;
+      const peOi = Number(peWs?.oi ?? peQ?.opnInterest) || 0;
+      totalCeOi += ceOi;
+      totalPeOi += peOi;
+
+      const buildSide = (q, wsTick, g, type, contract) => {
+        const ltp = Number(wsTick?.ltp ?? q?.ltp) || 0;
+        const close = Number(wsTick?.close ?? q?.close) || ltp;
+        const iv = Number(g?.impliedVolatility) || 14.5;
+        const bs = computeFallbackGreeks(spot, strike, exactT, r, iv / 100, type);
+        const oi = type === 'CE' ? ceOi : peOi;
+        const tokKey = contract?.token ? String(contract.token) : `${upperSym}_${strike}_${type}`;
+        if (oi > 0 && !this.baselineOiMap.has(tokKey)) {
+          this.baselineOiMap.set(tokKey, oi);
+        }
+        const baseOi = this.baselineOiMap.get(tokKey) || oi;
+        const chgOi = oi - baseOi;
+        return {
+          ltp: parseFloat(ltp.toFixed(2)),
+          change: parseFloat((ltp - close).toFixed(2)),
+          bid: Number(q?.depth?.buy?.[0]?.price) || ltp,
+          ask: Number(q?.depth?.sell?.[0]?.price) || ltp,
+          oi,
+          chgOi,
+          volume: Number(wsTick?.volume ?? q?.tradeVolume) || 0,
+          iv: parseFloat(Number(iv).toFixed(1)),
+          delta: g?.delta !== undefined ? parseFloat(Number(g.delta).toFixed(3)) : bs.delta,
+          gamma: g?.gamma !== undefined ? parseFloat(Number(g.gamma).toFixed(5)) : bs.gamma,
+          theta: g?.theta !== undefined ? parseFloat(Number(g.theta).toFixed(2)) : bs.theta,
+          vega: g?.vega !== undefined ? parseFloat(Number(g.vega).toFixed(2)) : bs.vega
+        };
+      };
+
+      return {
+        strike,
+        isAtm: strike === atmStrike,
+        ce: buildSide(ceQ, ceWs, ceG, 'CE', ceC),
+        pe: buildSide(peQ, peWs, peG, 'PE', peC)
+      };
+    });
+
+    let maxPainStrike = atmStrike;
+    let minLoss = Infinity;
+    selectedStrikes.forEach(testStrike => {
+      let loss = 0;
+      rows.forEach(row => {
+        if (testStrike > row.strike) loss += (testStrike - row.strike) * row.ce.oi;
+        if (testStrike < row.strike) loss += (row.strike - testStrike) * row.pe.oi;
+      });
+      if (loss < minLoss) { minLoss = loss; maxPainStrike = testStrike; }
+    });
+
+    const pcr = totalCeOi > 0 ? parseFloat((totalPeOi / totalCeOi).toFixed(2)) : 1.0;
+
+    const result = {
+      symbol: upperSym,
+      underlyingName: underlying.name,
+      spotPrice: spot,
+      changePct,
+      lotSize,
+      strikeGap: underlying.strikeGap,
+      atmStrike,
+      maxPainStrike,
+      pcr,
+      totalCeOi,
+      totalPeOi,
+      selectedExpiry: matchedExpiry.formatted,
+      daysToExpiry: matchedExpiry.exactDaysToExpiry,
+      availableExpiries,
+      dataSource: this.wsConnected ? 'Angel One Live (WS)' : 'Angel One Live',
+      timestamp: new Date().toISOString(),
+      chain: rows
+    };
+
+    this.chainCache.set(cacheKey, { ts: Date.now(), data: result });
+    this.lastGoodChainCache.set(cacheKey, result);
+    if (!requestedExpiry) this.lastGoodChainCache.set(`${upperSym}|NEAREST`, result);
+    return result;
   }
 }
 
-// Realistic Simulated Market Data Engine for Instant Testing
-const DEFAULT_UNDERLYINGS = [
-  { symbol: 'NIFTY', name: 'NIFTY 50', spot: 24350.50, lotSize: 75, strikeGap: 50, exchange: 'NSE', isIndex: true },
-  { symbol: 'BANKNIFTY', name: 'NIFTY BANK', spot: 52180.20, lotSize: 30, strikeGap: 100, exchange: 'NSE', isIndex: true },
-  { symbol: 'FINNIFTY', name: 'NIFTY FINANCIAL', spot: 24120.00, lotSize: 65, strikeGap: 50, exchange: 'NSE', isIndex: true },
-  { symbol: 'MIDCPNIFTY', name: 'NIFTY MID SELECT', spot: 12950.00, lotSize: 120, strikeGap: 25, exchange: 'NSE', isIndex: true },
-  { symbol: 'SENSEX', name: 'BSE SENSEX', spot: 80150.00, lotSize: 20, strikeGap: 100, exchange: 'BSE', isIndex: true },
-  { symbol: 'RELIANCE', name: 'Reliance Industries', spot: 1275.40, lotSize: 500, strikeGap: 10, exchange: 'NSE', isIndex: false },
-  { symbol: 'HDFCBANK', name: 'HDFC Bank Ltd', spot: 1785.60, lotSize: 550, strikeGap: 10, exchange: 'NSE', isIndex: false },
-  { symbol: 'ICICIBANK', name: 'ICICI Bank Ltd', spot: 1290.30, lotSize: 700, strikeGap: 10, exchange: 'NSE', isIndex: false },
-  { symbol: 'TCS', name: 'Tata Consultancy Services', spot: 4180.00, lotSize: 175, strikeGap: 50, exchange: 'NSE', isIndex: false },
-  { symbol: 'INFY', name: 'Infosys Ltd', spot: 1890.50, lotSize: 400, strikeGap: 20, exchange: 'NSE', isIndex: false },
-  { symbol: 'TATAMOTORS', name: 'Tata Motors Ltd', spot: 810.20, lotSize: 1425, strikeGap: 10, exchange: 'NSE', isIndex: false }
-];
+function normCdf(x) {
+  const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
+  const sign = x < 0 ? -1 : 1;
+  const absX = Math.abs(x) / Math.sqrt(2.0);
+  const tVal = 1.0 / (1.0 + p * absX);
+  const erf = 1.0 - (((((a5 * tVal + a4) * tVal) + a3) * tVal + a2) * tVal + a1) * tVal * Math.exp(-absX * absX);
+  return 0.5 * (1.0 + sign * erf);
+}
 
-// Generate nearby expiry dates (upcoming Thursdays or expiries)
+function normPdf(x) {
+  return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
+}
+
+function computeFallbackGreeks(spot, strike, t, r, iv, type) {
+  const sigma = Math.max(0.05, iv);
+  const sqrtT = Math.sqrt(t);
+  const d1 = (Math.log(spot / strike) + (r + (sigma * sigma) / 2) * t) / (sigma * sqrtT);
+  const d2 = d1 - sigma * sqrtT;
+  const delta = type === 'CE' ? normCdf(d1) : normCdf(d1) - 1;
+  const gamma = normPdf(d1) / (spot * sigma * sqrtT);
+  const vega = (spot * normPdf(d1) * sqrtT) / 100;
+  const theta = type === 'CE'
+    ? (-(spot * normPdf(d1) * sigma) / (2 * sqrtT) - r * strike * Math.exp(-r * t) * normCdf(d2)) / 365
+    : (-(spot * normPdf(d1) * sigma) / (2 * sqrtT) + r * strike * Math.exp(-r * t) * normCdf(-d2)) / 365;
+  return {
+    delta: parseFloat(delta.toFixed(3)),
+    gamma: parseFloat(gamma.toFixed(5)),
+    theta: parseFloat(theta.toFixed(2)),
+    vega: parseFloat(vega.toFixed(2))
+  };
+}
+
 function generateExpiryDates() {
   const expiries = [];
   const now = new Date();
-  
-  // Find next 4 upcoming Thursdays
   let current = new Date(now);
   while (expiries.length < 4) {
     current.setDate(current.getDate() + 1);
-    // Thursday is day 4
     if (current.getDay() === 4) {
       const day = String(current.getDate()).padStart(2, '0');
       const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
       const monthStr = months[current.getMonth()];
       const year = current.getFullYear();
+      const exactDays = Math.max(0.5, (current - now) / (1000 * 60 * 60 * 24));
       expiries.push({
         date: current.toISOString().split('T')[0],
         formatted: `${day}-${monthStr}-${year}`,
-        daysToExpiry: Math.max(1, Math.round((current - now) / (1000 * 60 * 60 * 24)))
+        daysToExpiry: Math.max(1, Math.round(exactDays)),
+        exactDaysToExpiry: parseFloat(exactDays.toFixed(4))
       });
     }
   }
   return expiries;
 }
 
-// Generate complete Option Chain with realistic IV, Greeks, and Market Depth
-function generateSimulatedOptionChain(symbol, expiryDate) {
+function generateSimulatedOptionChain(symbol, expiryDate, spotOverride = null, changePctOverride = 0) {
   const underlying = DEFAULT_UNDERLYINGS.find(u => u.symbol === symbol) || DEFAULT_UNDERLYINGS[0];
-  const spot = underlying.spot;
+  const spot = spotOverride || underlying.spot;
   const strikeGap = underlying.strikeGap;
   const atmStrike = Math.round(spot / strikeGap) * strikeGap;
-  
+
   const expiries = generateExpiryDates();
   const matchedExpiry = expiries.find(e => e.formatted === expiryDate || e.date === expiryDate) || expiries[0];
-  const t = Math.max(0.5, matchedExpiry.daysToExpiry) / 365;
-  const r = 0.07; // Risk-free rate 7% (India RBI benchmark)
-  
-  // 15 strikes below and 15 strikes above ATM
-  const numStrikes = 15;
+  const t = Math.max(0.5, matchedExpiry.exactDaysToExpiry || matchedExpiry.daysToExpiry) / 365;
+  const r = 0.07;
+
   const strikes = [];
-  for (let i = -numStrikes; i <= numStrikes; i++) {
-    strikes.push(atmStrike + (i * strikeGap));
-  }
+  for (let i = -12; i <= 12; i++) strikes.push(atmStrike + (i * strikeGap));
 
-  let totalCeOi = 0;
-  let totalPeOi = 0;
-  let maxPainStrike = atmStrike;
-  let minLoss = Infinity;
+  let totalCeOi = 0, totalPeOi = 0, maxPainStrike = atmStrike, minLoss = Infinity;
 
-  // Pre-calculate Black-Scholes approximations
   const rows = strikes.map(strike => {
-    // Implied Volatility smile curve (higher OTM)
     const moneyness = Math.log(spot / strike);
     const baseIv = symbol === 'BANKNIFTY' ? 0.16 : (symbol === 'NIFTY' ? 0.135 : 0.22);
     const iv = Math.max(0.08, baseIv + Math.pow(moneyness, 2) * 0.8);
-    
-    // Black-Scholes for Call and Put
     const d1 = (Math.log(spot / strike) + (r + (iv * iv) / 2) * t) / (iv * Math.sqrt(t));
     const d2 = d1 - iv * Math.sqrt(t);
-    
-    const normCdf = (x) => {
-      const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
-      const sign = x < 0 ? -1 : 1;
-      const absX = Math.abs(x) / Math.sqrt(2.0);
-      const tVal = 1.0 / (1.0 + p * absX);
-      const erf = 1.0 - (((((a5 * tVal + a4) * tVal) + a3) * tVal + a2) * tVal + a1) * tVal * Math.exp(-absX * absX);
-      return 0.5 * (1.0 + sign * erf);
-    };
-
-    const normPdf = (x) => Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
 
     const callPrice = Math.max(0.05, spot * normCdf(d1) - strike * Math.exp(-r * t) * normCdf(d2));
     const putPrice = Math.max(0.05, strike * Math.exp(-r * t) * normCdf(-d2) - spot * normCdf(-d1));
+    const ceG = computeFallbackGreeks(spot, strike, t, r, iv, 'CE');
+    const peG = computeFallbackGreeks(spot, strike, t, r, iv, 'PE');
 
-    // Greeks
-    const callDelta = normCdf(d1);
-    const putDelta = callDelta - 1;
-    const gamma = normPdf(d1) / (spot * iv * Math.sqrt(t));
-    const vega = (spot * normPdf(d1) * Math.sqrt(t)) / 100;
-    const callTheta = (-(spot * normPdf(d1) * iv) / (2 * Math.sqrt(t)) - r * strike * Math.exp(-r * t) * normCdf(d2)) / 365;
-    const putTheta = (-(spot * normPdf(d1) * iv) / (2 * Math.sqrt(t)) + r * strike * Math.exp(-r * t) * normCdf(-d2)) / 365;
-
-    // Realistic Open Interest & Volume distributions
-    const distanceFromAtm = Math.abs(strike - atmStrike) / strikeGap;
-    const callOiFactor = Math.max(0.1, Math.exp(-distanceFromAtm * 0.15) + (strike > atmStrike ? 0.3 : 0));
-    const putOiFactor = Math.max(0.1, Math.exp(-distanceFromAtm * 0.15) + (strike < atmStrike ? 0.3 : 0));
-
-    const ceOi = Math.round(callOiFactor * (underlying.lotSize * 8000 + Math.random() * 20000));
-    const peOi = Math.round(putOiFactor * (underlying.lotSize * 7500 + Math.random() * 18000));
-    const ceChgOi = Math.round((Math.random() - 0.45) * 8500);
-    const peChgOi = Math.round((Math.random() - 0.45) * 8200);
-    const ceVol = Math.round(ceOi * (0.8 + Math.random() * 0.6));
-    const peVol = Math.round(peOi * (0.8 + Math.random() * 0.6));
-
+    const dist = Math.abs(strike - atmStrike) / strikeGap;
+    const ceOi = Math.round(Math.max(0.1, Math.exp(-dist * 0.15) + (strike > atmStrike ? 0.3 : 0)) * (underlying.lotSize * 8000));
+    const peOi = Math.round(Math.max(0.1, Math.exp(-dist * 0.15) + (strike < atmStrike ? 0.3 : 0)) * (underlying.lotSize * 7500));
     totalCeOi += ceOi;
     totalPeOi += peOi;
 
     return {
       strike,
       isAtm: strike === atmStrike,
-      ce: {
-        ltp: parseFloat(callPrice.toFixed(2)),
-        change: parseFloat(((Math.random() - 0.48) * 12).toFixed(2)),
-        bid: parseFloat((callPrice * 0.995).toFixed(2)),
-        ask: parseFloat((callPrice * 1.005).toFixed(2)),
-        oi: ceOi,
-        chgOi: ceChgOi,
-        volume: ceVol,
-        iv: parseFloat((iv * 100).toFixed(1)),
-        delta: parseFloat(callDelta.toFixed(3)),
-        gamma: parseFloat(gamma.toFixed(5)),
-        theta: parseFloat(callTheta.toFixed(2)),
-        vega: parseFloat(vega.toFixed(2))
-      },
-      pe: {
-        ltp: parseFloat(putPrice.toFixed(2)),
-        change: parseFloat(((Math.random() - 0.52) * 12).toFixed(2)),
-        bid: parseFloat((putPrice * 0.995).toFixed(2)),
-        ask: parseFloat((putPrice * 1.005).toFixed(2)),
-        oi: peOi,
-        chgOi: peChgOi,
-        volume: peVol,
-        iv: parseFloat((iv * 100).toFixed(1)),
-        delta: parseFloat(putDelta.toFixed(3)),
-        gamma: parseFloat(gamma.toFixed(5)),
-        theta: parseFloat(putTheta.toFixed(2)),
-        vega: parseFloat(vega.toFixed(2))
-      }
+      ce: { ltp: parseFloat(callPrice.toFixed(2)), change: 0, bid: parseFloat((callPrice * 0.995).toFixed(2)), ask: parseFloat((callPrice * 1.005).toFixed(2)), oi: ceOi, chgOi: 0, volume: Math.round(ceOi * 1.1), iv: parseFloat((iv * 100).toFixed(1)), ...ceG },
+      pe: { ltp: parseFloat(putPrice.toFixed(2)), change: 0, bid: parseFloat((putPrice * 0.995).toFixed(2)), ask: parseFloat((putPrice * 1.005).toFixed(2)), oi: peOi, chgOi: 0, volume: Math.round(peOi * 1.1), iv: parseFloat((iv * 100).toFixed(1)), ...peG }
     };
   });
 
-  // Calculate Max Pain
   strikes.forEach(testStrike => {
     let loss = 0;
     rows.forEach(row => {
-      // CE intrinsic value if expired at testStrike
-      if (testStrike > row.strike) {
-        loss += (testStrike - row.strike) * row.ce.oi;
-      }
-      // PE intrinsic value if expired at testStrike
-      if (testStrike < row.strike) {
-        loss += (row.strike - testStrike) * row.pe.oi;
-      }
+      if (testStrike > row.strike) loss += (testStrike - row.strike) * row.ce.oi;
+      if (testStrike < row.strike) loss += (row.strike - testStrike) * row.pe.oi;
     });
-    if (loss < minLoss) {
-      minLoss = loss;
-      maxPainStrike = testStrike;
-    }
+    if (loss < minLoss) { minLoss = loss; maxPainStrike = testStrike; }
   });
-
-  const pcr = totalCeOi > 0 ? parseFloat((totalPeOi / totalCeOi).toFixed(2)) : 1.0;
 
   return {
     symbol,
     underlyingName: underlying.name,
     spotPrice: spot,
+    changePct: changePctOverride,
     lotSize: underlying.lotSize,
     strikeGap: underlying.strikeGap,
     atmStrike,
     maxPainStrike,
-    pcr,
+    pcr: totalCeOi > 0 ? parseFloat((totalPeOi / totalCeOi).toFixed(2)) : 1.0,
     totalCeOi,
     totalPeOi,
     selectedExpiry: matchedExpiry.formatted,
-    daysToExpiry: matchedExpiry.daysToExpiry,
+    daysToExpiry: matchedExpiry.exactDaysToExpiry || matchedExpiry.daysToExpiry,
     availableExpiries: expiries,
+    dataSource: 'Simulated Fallback',
     timestamp: new Date().toISOString(),
     chain: rows
   };

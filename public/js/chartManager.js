@@ -118,10 +118,19 @@ class PayoffChartManager {
     ctx.restore();
 
     // 2. Draw Grid Lines
-    ctx.strokeStyle = '#21262d';
+    const isLight = document.body.classList.contains('light-theme');
+    const gridColor = isLight ? '#e1e4e8' : '#21262d';
+    const zeroColor = isLight ? '#8c959f' : '#30363d';
+    const axisTextColor = isLight ? '#57606a' : '#8b949e';
+    const spotLineColor = isLight ? '#1f2328' : '#ffffff';
+    const spotTagBg = isLight ? '#1f2328' : '#ffffff';
+    const spotTagText = isLight ? '#ffffff' : '#000000';
+    const crosshairColor = isLight ? 'rgba(31, 35, 40, 0.35)' : 'rgba(255, 255, 255, 0.3)';
+
+    ctx.strokeStyle = gridColor;
     ctx.lineWidth = 1;
-    ctx.font = '10px "JetBrains Mono", monospace';
-    ctx.fillStyle = '#6e7681';
+    ctx.font = '11px "JetBrains Mono", monospace';
+    ctx.fillStyle = axisTextColor;
 
     // Horizontal Y Grid (5 steps)
     const yStep = (maxY - minY) / 6;
@@ -138,7 +147,7 @@ class PayoffChartManager {
     }
 
     // Zero PnL Reference Line (Strong)
-    ctx.strokeStyle = '#30363d';
+    ctx.strokeStyle = zeroColor;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(padLeft, zeroY);
@@ -188,11 +197,11 @@ class PayoffChartManager {
     ctx.stroke();
     ctx.restore();
 
-    // 5. Draw Current Spot Price Line (Vertical White)
+    // 5. Draw Current Spot Price Line
     if (this.spotPrice >= minX && this.spotPrice <= maxX) {
       const spotX = mapX(this.spotPrice);
       ctx.save();
-      ctx.strokeStyle = '#ffffff';
+      ctx.strokeStyle = spotLineColor;
       ctx.lineWidth = 1;
       ctx.setLineDash([2, 2]);
       ctx.beginPath();
@@ -201,12 +210,12 @@ class PayoffChartManager {
       ctx.stroke();
 
       // Spot Marker Tag
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(spotX - 25, padTop - 14, 50, 14);
-      ctx.fillStyle = '#000000';
-      ctx.font = 'bold 9px "JetBrains Mono", monospace';
+      ctx.fillStyle = spotTagBg;
+      ctx.fillRect(spotX - 28, padTop - 15, 56, 15);
+      ctx.fillStyle = spotTagText;
+      ctx.font = 'bold 10px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(this.spotPrice.toLocaleString('en-IN'), spotX, padTop - 3);
+      ctx.fillText(this.spotPrice.toLocaleString('en-IN'), spotX, padTop - 4);
       ctx.restore();
     }
 
@@ -248,7 +257,7 @@ class PayoffChartManager {
 
       // Draw vertical crosshair line
       ctx.save();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+      ctx.strokeStyle = crosshairColor;
       ctx.lineWidth = 1;
       ctx.setLineDash([2, 2]);
       ctx.beginPath();

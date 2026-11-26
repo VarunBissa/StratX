@@ -9,6 +9,7 @@ class OptionAnalyzerApp {
     this.underlyings = [];
     this.currentUnderlying = 'NIFTY';
     this.spotPrice = 24350.50;
+    this.spotChangePct = 0;
     this.lotSize = 75;
     this.strikeGap = 50;
     this.currentExpiry = '';
@@ -24,6 +25,13 @@ class OptionAnalyzerApp {
     this.chartManager = null;
     this.chainManager = null;
     this.aiCopilot = null;
+    this.basketManager = null;
+    this.paperTrading = null;
+    this.backtestEngine = null;
+    this.ledgerView = null;
+
+    // Real-Time Market Stream (SSE) & Simulation
+    this.eventSource = null;
 
     this.init();
   }
@@ -32,17 +40,79 @@ class OptionAnalyzerApp {
     this.chartManager = new PayoffChartManager('payoffCanvas', 'chartTooltip');
     this.chainManager = new OptionChainManager('optionChainTableBody');
     this.aiCopilot = new AiCopilotClient('chatMessages', 'chatInput', 'chatForm');
+    this.basketManager = new BasketManager(this);
+    this.paperTrading = new PaperTradingManager(this);
+    this.backtestEngine = new BacktestEngine(this);
+    this.ledgerView = new LedgerViewManager(this);
 
+    this.initTheme();
     this.initUiEvents();
     await this.fetchSystemConfig();
+
+    const savedUnderlying = localStorage.getItem('stratx_underlying');
+    if (savedUnderlying) this.currentUnderlying = savedUnderlying;
+
     await this.fetchUnderlyings();
     await this.loadOptionChain();
 
-    // Default to Bull Call Spread on start
-    this.applyStrategyTemplate('bull_call_spread');
+    // Restore saved strategy basket legs if available, else default Bull Call Spread
+    let restored = false;
+    try {
+      const savedLegsRaw = localStorage.getItem('stratx_active_legs');
+      if (savedLegsRaw) {
+        const parsed = JSON.parse(savedLegsRaw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          this.legs = parsed;
+          this.recalculateStrategy();
+          restored = true;
+        }
+      }
+    } catch (e) { /* ignore */ }
 
-    // Start live spot price micro-simulation ticks
+    if (!restored) {
+      this.applyStrategyTemplate('bull_call_spread');
+    }
+
+    // Start live spot price micro-simulation / polling ticks
     this.startSpotSimulation();
+
+    // Auto-reconnect when internet comes back online
+    window.addEventListener('online', async () => {
+      this.showToast('Internet reconnected — refreshing live market data...', 'info');
+      await this.fetchSystemConfig();
+      await this.loadOptionChain();
+      this.connectMarketStream();
+    });
+    window.addEventListener('offline', () => {
+      this.showToast('Internet disconnected — holding last real market data', 'error');
+    });
+  }
+
+  initTheme() {
+    const saved = localStorage.getItem('stratx_theme') || 'dark';
+    this.applyTheme(saved);
+  }
+
+  applyTheme(theme) {
+    const isLight = theme === 'light';
+    document.body.classList.toggle('light-theme', isLight);
+    document.body.classList.toggle('dark-theme', !isLight);
+    localStorage.setItem('stratx_theme', isLight ? 'light' : 'dark');
+
+    const sun = document.getElementById('themeIconSun');
+    const moon = document.getElementById('themeIconMoon');
+    if (sun) sun.style.display = isLight ? 'none' : 'block';
+    if (moon) moon.style.display = isLight ? 'block' : 'none';
+
+    if (this.chartManager) this.chartManager.render();
+    if (this.backtestEngine?.lastResult) {
+      this.backtestEngine.drawEquityCurve(this.backtestEngine.lastResult.equityCurve);
+    }
+  }
+
+  toggleTheme() {
+    const isCurrentlyLight = document.body.classList.contains('light-theme');
+    this.applyTheme(isCurrentlyLight ? 'dark' : 'light');
   }
 
   initUiEvents() {
@@ -56,9 +126,11 @@ class OptionAnalyzerApp {
         const content = document.getElementById(tabId);
         if (content) content.classList.add('active');
 
-        // Resize canvas if switching to strategy tab
+        // Resize canvas if switching to strategy or backtest tab
         if (tabId === 'tab-strategy' && this.chartManager) {
           setTimeout(() => this.chartManager.resizeCanvas(), 50);
+        } else if (tabId === 'tab-backtest' && this.backtestEngine?.lastResult) {
+          setTimeout(() => this.backtestEngine.drawEquityCurve(this.backtestEngine.lastResult.equityCurve), 50);
         }
       });
     });
@@ -71,12 +143,12 @@ class OptionAnalyzerApp {
       });
     }
 
-    // Expiry change
+      // Expiry change
     const expirySelect = document.getElementById('expirySelect');
     if (expirySelect) {
       expirySelect.addEventListener('change', (e) => {
         this.currentExpiry = e.target.value;
-        this.loadOptionChain();
+        this.loadOptionChain().then(() => this.connectMarketStream());
       });
     }
 
@@ -202,9 +274,22 @@ class OptionAnalyzerApp {
       });
     }
 
+    // Theme Toggle
+    const btnThemeToggle = document.getElementById('btnThemeToggle');
+    if (btnThemeToggle) {
+      btnThemeToggle.addEventListener('click', () => this.toggleTheme());
+    }
+
+    // Status Badges open Settings Modal
+    const angelBadge = document.getElementById('angelStatusBadge');
+    const geminiBadge = document.getElementById('geminiStatusBadge');
+    if (angelBadge) angelBadge.addEventListener('click', () => document.getElementById('settingsModal')?.classList.add('active'));
+    if (geminiBadge) geminiBadge.addEventListener('click', () => document.getElementById('settingsModal')?.classList.add('active'));
+
     // Settings Modal
     const btnSettings = document.getElementById('btnSettingsModal');
     const modal = document.getElementById('settingsModal');
+    const ledgerModal = document.getElementById('ledgerModal');
     const btnCloseModal = document.getElementById('btnCloseSettingsModal');
     const btnCancelModal = document.getElementById('btnCancelSettings');
     const settingsForm = document.getElementById('settingsForm');
@@ -216,10 +301,32 @@ class OptionAnalyzerApp {
     if (btnCloseModal) btnCloseModal.addEventListener('click', closeModal);
     if (btnCancelModal) btnCancelModal.addEventListener('click', closeModal);
 
+    // Close modals on backdrop click or Escape key
+    [modal, ledgerModal].forEach(m => {
+      if (m) {
+        m.addEventListener('click', (e) => {
+          if (e.target === m) m.classList.remove('active');
+        });
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        modal?.classList.remove('active');
+        ledgerModal?.classList.remove('active');
+      }
+    });
+
     // Save Settings
     if (settingsForm) {
       settingsForm.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const btnSave = document.getElementById('btnSaveSettings');
+        const origText = btnSave ? btnSave.textContent : 'Save & Test Connection';
+        if (btnSave) {
+          btnSave.disabled = true;
+          btnSave.textContent = 'Saving & Testing...';
+        }
+
         const geminiKey = document.getElementById('cfgGeminiKey').value.trim();
         const geminiModel = document.getElementById('cfgGeminiModel').value;
         const angelKey = document.getElementById('cfgAngelKey').value.trim();
@@ -228,7 +335,7 @@ class OptionAnalyzerApp {
         const totp = document.getElementById('cfgAngelTotp').value.trim();
 
         try {
-          const res = await fetch('/api/config', {
+          const res = await StratXAuth.authFetch('/api/config', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -241,12 +348,35 @@ class OptionAnalyzerApp {
             })
           });
           const result = await res.json();
-          closeModal();
-          this.showToast('Credentials saved successfully!', 'success');
+          if (!res.ok) throw new Error(result.error || 'Failed to update settings');
           await this.fetchSystemConfig();
+
+          if (result.angelLoginResult && !result.angelLoginResult.success) {
+            this.showToast(`Angel One login note: ${result.angelLoginResult.message}`, 'error');
+          } else {
+            this.showToast('Settings saved & connection verified!', 'success');
+            closeModal();
+          }
         } catch (err) {
           this.showToast('Failed to save settings: ' + err.message, 'error');
+        } finally {
+          if (btnSave) {
+            btnSave.disabled = false;
+            btnSave.textContent = origText;
+          }
         }
+      });
+    }
+
+    // Logout button in Settings
+    const btnLogout = document.getElementById('btnLogout');
+    if (btnLogout) {
+      btnLogout.addEventListener('click', () => {
+        if (this.eventSource) {
+          this.eventSource.close();
+          this.eventSource = null;
+        }
+        StratXAuth.logout();
       });
     }
 
@@ -259,33 +389,52 @@ class OptionAnalyzerApp {
       });
     }
 
-    // Show/hide greeks in chain
+    // Show/hide greeks & mobile detail columns in chain
     const chkShowGreeks = document.getElementById('chkShowGreeks');
-    if (chkShowGreeks) {
-      chkShowGreeks.addEventListener('change', (e) => {
-        document.querySelectorAll('.col-greek').forEach(el => {
-          el.style.display = e.target.checked ? '' : 'none';
-        });
-      });
-    }
+    const chkShowDetails = document.getElementById('chkShowChainDetails');
+    const syncChainColumns = () => {
+      if (this.chainData && this.chainManager) {
+        const showG = chkShowGreeks?.checked ?? false;
+        this.chainManager.render(this.chainData, showG);
+      }
+    };
+    if (chkShowGreeks) chkShowGreeks.addEventListener('change', syncChainColumns);
+    if (chkShowDetails) chkShowDetails.addEventListener('change', syncChainColumns);
+    window.addEventListener('resize', syncChainColumns);
   }
 
   // Fetch System & Connection status
   async fetchSystemConfig() {
     try {
-      const res = await fetch('/api/config');
+      const res = await StratXAuth.authFetch('/api/config');
       const data = await res.json();
+
+      // Sync Account & Session info in Settings
+      const user = data.user || StratXAuth.getUser();
+      if (user) {
+        const nameEl = document.getElementById('acctFullName');
+        const roleEl = document.getElementById('acctRolePill');
+        const metaEl = document.getElementById('acctMeta');
+        const adminWrap = document.getElementById('adminApiFieldsets');
+        const btnSaveSettings = document.getElementById('btnSaveSettings');
+        if (nameEl) nameEl.textContent = `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.username;
+        if (roleEl) roleEl.textContent = (user.role || 'user').toUpperCase();
+        if (metaEl) metaEl.textContent = `@${user.username} • ${user.email}`;
+        const isAdmin = user.role === 'admin';
+        if (adminWrap) adminWrap.style.display = isAdmin ? '' : 'none';
+        if (btnSaveSettings) btnSaveSettings.style.display = isAdmin ? '' : 'none';
+      }
 
       const angelBadge = document.getElementById('angelStatusBadge');
       const angelText = document.getElementById('angelStatusText');
       if (angelText) {
         if (data.angelOne.authenticated) {
-          angelText.textContent = 'Live Connected';
+          angelText.textContent = 'Live';
           if (angelBadge) angelBadge.classList.add('connected');
         } else if (data.angelOne.configured) {
-          angelText.textContent = 'Ready (Offline)';
+          angelText.textContent = 'Offline';
         } else {
-          angelText.textContent = 'Simulated Feed';
+          angelText.textContent = 'Simulated';
         }
       }
 
@@ -293,11 +442,21 @@ class OptionAnalyzerApp {
       const geminiText = document.getElementById('geminiStatusText');
       if (geminiText) {
         if (data.gemini.configured) {
-          geminiText.textContent = `${data.gemini.model}`;
+          geminiText.textContent = data.gemini.model.replace('gemini-', '');
           if (geminiBadge) geminiBadge.classList.add('connected');
         } else {
-          geminiText.textContent = 'Built-in Quant Engine';
+          geminiText.textContent = 'Offline AI';
         }
+      }
+
+      // Sync Settings form placeholders & active model
+      const cfgModel = document.getElementById('cfgGeminiModel');
+      if (cfgModel && data.gemini?.model) cfgModel.value = data.gemini.model;
+      const cfgGeminiKey = document.getElementById('cfgGeminiKey');
+      if (cfgGeminiKey && data.gemini?.configured) cfgGeminiKey.placeholder = 'Configured in .env (leave blank to keep)';
+      const cfgAngelClient = document.getElementById('cfgAngelClient');
+      if (cfgAngelClient && data.angelOne?.clientCode && !cfgAngelClient.value) {
+        cfgAngelClient.placeholder = `Configured (${data.angelOne.clientCode})`;
       }
     } catch (e) {
       console.warn('Config fetch error:', e);
@@ -307,7 +466,7 @@ class OptionAnalyzerApp {
   // Fetch list of underlyings
   async fetchUnderlyings() {
     try {
-      const res = await fetch('/api/underlyings');
+      const res = await StratXAuth.authFetch('/api/underlyings');
       const json = await res.json();
       this.underlyings = json.data || [];
 
@@ -333,14 +492,18 @@ class OptionAnalyzerApp {
     const item = this.underlyings.find(u => u.symbol === this.currentUnderlying);
     if (item) {
       this.spotPrice = item.spot;
+      this.spotChangePct = item.changePct || 0;
       this.lotSize = item.lotSize;
       this.strikeGap = item.strikeGap;
     }
+    this.currentExpiry = '';
+    const expirySelect = document.getElementById('expirySelect');
+    if (expirySelect) expirySelect.innerHTML = '';
     const select = document.getElementById('underlyingSelect');
     if (select) select.value = this.currentUnderlying;
 
     this.updateSpotMetrics();
-    this.loadOptionChain();
+    this.loadOptionChain().then(() => this.connectMarketStream());
     this.applyStrategyTemplate('bull_call_spread');
   }
 
@@ -382,54 +545,63 @@ class OptionAnalyzerApp {
       spotDisplay.textContent = `₹${this.spotPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
     }
     if (spotChange) {
-      spotChange.textContent = '+0.45%';
-      spotChange.className = 'spot-change up';
+      const pct = Number(this.spotChangePct || 0);
+      spotChange.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
+      spotChange.className = 'spot-change ' + (pct >= 0 ? 'up' : 'down');
     }
+  }
+
+  applyChainPayload(data) {
+    if (!data) return;
+    this.chainData = data;
+    this.spotPrice = data.spotPrice;
+    this.spotChangePct = data.changePct ?? this.spotChangePct ?? 0;
+    this.lotSize = data.lotSize;
+    this.strikeGap = data.strikeGap;
+    this.updateSpotMetrics();
+
+    if (data.availableExpiries && Array.isArray(data.availableExpiries)) {
+      this.availableExpiries = data.availableExpiries;
+      const expirySelect = document.getElementById('expirySelect');
+      if (expirySelect && expirySelect.options.length === 0) {
+        expirySelect.innerHTML = '';
+        this.availableExpiries.forEach(exp => {
+          const opt = document.createElement('option');
+          opt.value = exp.formatted;
+          opt.textContent = `${exp.formatted} (${exp.daysToExpiry}d)`;
+          expirySelect.appendChild(opt);
+        });
+        this.currentExpiry = data.selectedExpiry;
+        expirySelect.value = this.currentExpiry;
+      }
+    }
+
+    const pcrDisplay = document.getElementById('chainPcrDisplay');
+    const maxPainDisplay = document.getElementById('chainMaxPainDisplay');
+    const ceOiDisplay = document.getElementById('chainTotalCeOi');
+    const peOiDisplay = document.getElementById('chainTotalPeOi');
+
+    if (pcrDisplay) pcrDisplay.textContent = data.pcr;
+    if (maxPainDisplay) maxPainDisplay.textContent = `₹${data.maxPainStrike.toLocaleString('en-IN')}`;
+    if (ceOiDisplay) ceOiDisplay.textContent = data.totalCeOi.toLocaleString('en-IN');
+    if (peOiDisplay) peOiDisplay.textContent = data.totalPeOi.toLocaleString('en-IN');
+
+    const showGreeks = document.getElementById('chkShowGreeks')?.checked ?? true;
+    this.chainManager.render(data, showGreeks);
+
+    if (this.paperTrading && !data.stale) {
+      this.paperTrading.syncLtpFromChain(data);
+    }
+
+    this.recalculateStrategy();
   }
 
   // Load live/simulated option chain
   async loadOptionChain() {
     try {
-      const res = await fetch(`/api/option-chain?symbol=${this.currentUnderlying}&expiry=${this.currentExpiry}`);
+      const res = await StratXAuth.authFetch(`/api/option-chain?symbol=${this.currentUnderlying}&expiry=${this.currentExpiry}`);
       const data = await res.json();
-      this.chainData = data;
-      this.spotPrice = data.spotPrice;
-      this.lotSize = data.lotSize;
-      this.strikeGap = data.strikeGap;
-
-      // Populate Expiries if not done
-      if (data.availableExpiries && Array.isArray(data.availableExpiries)) {
-        this.availableExpiries = data.availableExpiries;
-        const expirySelect = document.getElementById('expirySelect');
-        if (expirySelect && expirySelect.options.length === 0) {
-          expirySelect.innerHTML = '';
-          this.availableExpiries.forEach(exp => {
-            const opt = document.createElement('option');
-            opt.value = exp.formatted;
-            opt.textContent = `${exp.formatted} (${exp.daysToExpiry}d)`;
-            expirySelect.appendChild(opt);
-          });
-          this.currentExpiry = data.selectedExpiry;
-          expirySelect.value = this.currentExpiry;
-        }
-      }
-
-      // Update Option Chain Header stats
-      const pcrDisplay = document.getElementById('chainPcrDisplay');
-      const maxPainDisplay = document.getElementById('chainMaxPainDisplay');
-      const ceOiDisplay = document.getElementById('chainTotalCeOi');
-      const peOiDisplay = document.getElementById('chainTotalPeOi');
-
-      if (pcrDisplay) pcrDisplay.textContent = data.pcr;
-      if (maxPainDisplay) maxPainDisplay.textContent = `₹${data.maxPainStrike.toLocaleString('en-IN')}`;
-      if (ceOiDisplay) ceOiDisplay.textContent = data.totalCeOi.toLocaleString('en-IN');
-      if (peOiDisplay) peOiDisplay.textContent = data.totalPeOi.toLocaleString('en-IN');
-
-      // Render chain table
-      this.chainManager.render(data, true);
-
-      // Re-evaluate strategy with new market prices
-      this.recalculateStrategy();
+      this.applyChainPayload(data);
     } catch (e) {
       console.error('Failed to load option chain:', e);
     }
@@ -507,10 +679,24 @@ class OptionAnalyzerApp {
     }
   }
 
+  // Toggle leg enabled/disabled in calculations
+  toggleLegEnabled(index) {
+    if (this.legs[index]) {
+      this.legs[index].enabled = this.legs[index].enabled === false ? true : false;
+      this.recalculateStrategy();
+    }
+  }
+
   // Recalculate Greeks, Metrics, Payoff curve, and Scenario table
   recalculateStrategy() {
+    try {
+      localStorage.setItem('stratx_underlying', this.currentUnderlying);
+      localStorage.setItem('stratx_active_legs', JSON.stringify(this.legs));
+    } catch (e) { /* ignore */ }
+
+    const activeLegs = this.legs.filter(l => l.enabled !== false);
     const evalResult = GreeksEngine.evaluateStrategy(
-      this.legs,
+      activeLegs,
       this.spotPrice,
       this.lotSize,
       this.targetDaysForward,
@@ -536,8 +722,9 @@ class OptionAnalyzerApp {
     }
     if (kpiRiskReward) kpiRiskReward.textContent = evalResult.riskRewardRatio;
     if (kpiPop) kpiPop.textContent = `${evalResult.pop}%`;
-    if (kpiNetPremium) kpiNetPremium.textContent = `${evalResult.netPremium >= 0 ? '+' : ''}₹${evalResult.netPremium.toLocaleString('en-IN')}`;
-    if (kpiNetType) kpiNetType.textContent = evalResult.netType;
+    const netPrem = Number(evalResult.netPremium || 0);
+    if (kpiNetPremium) kpiNetPremium.textContent = `${netPrem >= 0 ? '+' : ''}₹${netPrem.toLocaleString('en-IN')}`;
+    if (kpiNetType) kpiNetType.textContent = evalResult.netType || 'Debit / Credit';
     if (kpiBreakevens) {
       kpiBreakevens.textContent = evalResult.breakevens.length > 0 ? evalResult.breakevens.map(b => '₹' + b.toLocaleString('en-IN')).join(', ') : 'None';
     }
@@ -546,6 +733,12 @@ class OptionAnalyzerApp {
       kpiNetTheta.className = 'metric-value ' + (evalResult.netTheta >= 0 ? 'text-success' : 'text-danger');
     }
     if (kpiMargin) kpiMargin.textContent = `₹${evalResult.marginRequired.toLocaleString('en-IN')}`;
+
+    // Update Active Strategy Basket Margin Required (matches spread-aware SPAN + Exposure margin)
+    const basketMarginEl = document.getElementById('basketMarginReq');
+    if (basketMarginEl) {
+      basketMarginEl.textContent = `₹${evalResult.marginRequired.toLocaleString('en-IN')}`;
+    }
 
     // Update Greeks Tab
     const netDeltaVal = document.getElementById('netDeltaVal');
@@ -569,8 +762,13 @@ class OptionAnalyzerApp {
     // Render Legs Table
     this.renderLegsTable();
 
+    // Render Day-wise P&L Breakdown
+    if (this.basketManager) {
+      this.basketManager.renderDayWiseBreakdown(activeLegs, this.spotPrice, this.lotSize, this.ivShiftPercent);
+    }
+
     // Render Scenario Matrix
-    this.renderScenarioTable(evalResult);
+    this.renderScenarioTable(evalResult, activeLegs);
   }
 
   // Render Legs Table
@@ -601,13 +799,14 @@ class OptionAnalyzerApp {
       );
 
       const isBuy = leg.action === 'BUY';
+      const isEnabled = leg.enabled !== false;
       const actionClass = isBuy ? 'badge-buy' : 'badge-sell';
       const totalQty = (leg.lots || 1) * this.lotSize;
 
       html += `
-        <tr>
+        <tr style="${isEnabled ? '' : 'opacity:0.45;'}">
           <td>
-            <input type="checkbox" checked title="Include in calculation">
+            <input type="checkbox" id="legEnabled_${idx}" name="legEnabled_${idx}" ${isEnabled ? 'checked' : ''} onchange="window.app.toggleLegEnabled(${idx})" title="Include in calculation & execution">
           </td>
           <td>
             <span class="${actionClass}" style="cursor:pointer;" onclick="window.app.toggleLegAction(${idx})">
@@ -618,7 +817,7 @@ class OptionAnalyzerApp {
           <td><strong>₹${leg.strike.toLocaleString('en-IN')}</strong></td>
           <td>${leg.expiry || 'Current'}</td>
           <td>
-            <input type="number" min="1" max="100" value="${leg.lots || 1}" class="styled-input-sm" style="width:50px;" onchange="window.app.updateLegLots(${idx}, this.value)">
+            <input type="number" id="legLots_${idx}" name="legLots_${idx}" min="1" max="100" value="${leg.lots || 1}" class="styled-input-sm" style="width:50px;" onchange="window.app.updateLegLots(${idx}, this.value)">
           </td>
           <td>${totalQty}</td>
           <td>₹${leg.price}</td>
@@ -639,9 +838,10 @@ class OptionAnalyzerApp {
   }
 
   // Render Scenario Analysis Matrix Table
-  renderScenarioTable(evalResult) {
+  renderScenarioTable(evalResult, activeLegs = null) {
     const tbody = document.getElementById('scenarioTableBody');
     if (!tbody) return;
+    const legsToEval = activeLegs || this.legs.filter(l => l.enabled !== false);
 
     const movePercents = [-5, -3, -2, -1, 0, 1, 2, 3, 5];
     let html = '';
@@ -654,7 +854,7 @@ class OptionAnalyzerApp {
       let pnlT0 = 0;
       let pnlT3 = 0;
 
-      this.legs.forEach(leg => {
+      legsToEval.forEach(leg => {
         const mult = leg.action === 'BUY' ? 1 : -1;
         const qty = (leg.lots || 1) * this.lotSize;
         const sigma = (leg.iv || 14) / 100;
@@ -772,21 +972,106 @@ class OptionAnalyzerApp {
         break;
       }
 
+      case 'place_paper_trade': {
+        if (!this.paperTrading) break;
+        if (params.executeCurrentBasket) {
+          this.paperTrading.executeCurrentBasket();
+        } else if (params.strike) {
+          this.paperTrading.placeSingleOrder({
+            action: params.action || 'BUY',
+            optionType: params.optionType || 'CE',
+            strike: params.strike,
+            lots: params.lots || 1,
+            price: 100
+          });
+        }
+        break;
+      }
+
+      case 'square_off_position': {
+        if (!this.paperTrading) break;
+        if (params.squareOffAll) {
+          this.paperTrading.squareOffAll();
+        } else {
+          const match = this.paperTrading.positions.find(p =>
+            (!params.strike || Number(p.strike) === Number(params.strike)) &&
+            (!params.optionType || p.optionType === params.optionType)
+          );
+          if (match) this.paperTrading.squareOff(match.id);
+        }
+        break;
+      }
+
+      case 'save_basket': {
+        if (this.basketManager && params.name) {
+          this.basketManager.saveBasket(params.name);
+        }
+        break;
+      }
+
+      case 'load_basket': {
+        if (this.basketManager && params.name) {
+          this.basketManager.loadBasketByName(params.name);
+        }
+        break;
+      }
+
+      case 'show_pnl': {
+        if (this.ledgerView) {
+          this.ledgerView.open(params.period === 'monthly' ? 'monthly' : 'daily');
+        }
+        break;
+      }
+
+      case 'run_backtest': {
+        const btTabBtn = document.querySelector('.tab-btn[data-tab="tab-backtest"]');
+        if (btTabBtn) btTabBtn.click();
+        if (this.backtestEngine) {
+          this.backtestEngine.runBacktest({
+            symbol: params.symbol || this.currentUnderlying,
+            strategy: params.strategy || 'iron_condor'
+          });
+        }
+        break;
+      }
+
       default:
         console.warn('Unknown agent action:', action.name);
         break;
     }
   }
 
-  // Real-time tick simulation:
-  // When market is closed (after 3:30 PM IST or weekends), spot price stays frozen at the official closing level.
+  // Connect SSE Real-Time Market Stream (WebSocketV2 -> SSE -> Browser)
+  connectMarketStream() {
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+    if (!this.isMarketOpen()) return;
+
+    const token = StratXAuth.getToken();
+    const url = `/api/market-stream?symbol=${encodeURIComponent(this.currentUnderlying)}&expiry=${encodeURIComponent(this.currentExpiry || '')}&token=${encodeURIComponent(token)}`;
+    this.eventSource = new EventSource(url);
+    this.eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        this.applyChainPayload(data);
+      } catch (e) { /* ignore malformed frame */ }
+    };
+  }
+
+  // Real-time live streaming (WebSocketV2 + SSE) or tick simulation (when offline):
+  // Outside market hours (09:15-15:30 IST), spot price stays frozen at closing level.
   startSpotSimulation() {
-    // Stop any existing interval
     if (this.simInterval) clearInterval(this.simInterval);
 
-    // Only emulate live tick noise during market open hours (09:15 to 15:30 IST)
     if (!this.isMarketOpen()) {
       console.log('[MarketStatus] Indian markets (NSE/BSE) are closed. Spot price frozen at last closing price.');
+      return;
+    }
+
+    if (this.chainData?.dataSource?.startsWith('Angel One')) {
+      this.connectMarketStream();
       return;
     }
 
@@ -796,13 +1081,12 @@ class OptionAnalyzerApp {
         this.updateSpotMetrics();
         return;
       }
-      const delta = (Math.random() - 0.49) * 1.5;
-      this.spotPrice = parseFloat((this.spotPrice + delta).toFixed(2));
-      const spotDisplay = document.getElementById('spotPriceDisplay');
-      if (spotDisplay) {
-        spotDisplay.textContent = `₹${this.spotPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
+      if (!this.chainData?.dataSource?.startsWith('Angel One')) {
+        const delta = (Math.random() - 0.49) * 1.5;
+        this.spotPrice = parseFloat((this.spotPrice + delta).toFixed(2));
+        this.updateSpotMetrics();
       }
-    }, 2500);
+    }, 15000);
   }
 
   showToast(message, type = 'info') {

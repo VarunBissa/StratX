@@ -22,3 +22,7 @@ dist/
 build/
 .cache/
 *.log
+
+# Runtime data, user accounts, OTPs, scrip cache & paper trading files
+data/
+*.tmp

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <defs>
+    <linearGradient id="sxBlue" x1="16" y1="16" x2="84" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1d56b8"/>
+      <stop offset="100%" stop-color="#0d3c91"/>
+    </linearGradient>
+    <linearGradient id="sxGreen" x1="16" y1="84" x2="84" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Top-left blue ribbon -->
+  <polygon points="16,18 33,18 47,36 38,47" fill="url(#sxBlue)"/>
+
+  <!-- Bottom-right blue ribbon -->
+  <polygon points="61,51 84,82 67,82 52,62" fill="url(#sxBlue)"/>
+
+  <!-- Bottom-left emerald ribbon (two-tone facet) -->
+  <polygon points="16,82 38,53 38,63 23,82" fill="#10b981"/>
+  <polygon points="23,82 38,63 40,63 40,71 32,82" fill="#047857"/>
+
+  <!-- Top-right emerald upward arrow -->
+  <polygon points="60,41 72,25 65,20 84,16 81,34 75,29 62,48" fill="url(#sxGreen)"/>
+
+  <!-- Candlestick 1 (Left - Emerald) -->
+  <rect x="40.5" y="45" width="2" height="26" rx="1" fill="#10b981"/>
+  <rect x="38.5" y="51" width="6" height="14" rx="1" fill="#10b981"/>
+
+  <!-- Candlestick 2 (Center - Cobalt Blue) -->
+  <rect x="49" y="33" width="2.2" height="35" rx="1" fill="#0f449c"/>
+  <rect x="46.6" y="40" width="7" height="21" rx="1" fill="#0f449c"/>
+
+  <!-- Candlestick 3 (Right - Emerald) -->
+  <rect x="57.2" y="41" width="2" height="14" rx="1" fill="#10b981"/>
+  <rect x="55" y="44.5" width="6.4" height="7" rx="1" fill="#10b981"/>
+</svg>

@@ -9,6 +9,9 @@ const {
   generateSimulatedOptionChain
 } = require('./backend/angelOneService');
 const geminiService = require('./backend/geminiService');
+const paperTradeService = require('./backend/paperTradeService');
+const backtestService = require('./backend/backtestService');
+const { authService, requireAuth, requireAdmin } = require('./backend/authService');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -18,10 +21,63 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 // -------------------------------------------------------------
-// System & Connection Configuration Endpoint
+// Authentication & Email OTP Endpoints (Public)
 // -------------------------------------------------------------
-app.get('/api/config', (req, res) => {
+app.post('/api/auth/register/request-otp', async (req, res) => {
+  try {
+    const result = await authService.requestRegisterOtp(req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/register/verify-otp', (req, res) => {
+  try {
+    const result = authService.verifyRegisterOtp(req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/login', (req, res) => {
+  try {
+    const result = authService.login(req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 401).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/forgot-password/request-otp', async (req, res) => {
+  try {
+    const result = await authService.requestPasswordResetOtp(req.body?.email);
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/forgot-password/verify-reset', (req, res) => {
+  try {
+    const result = authService.verifyAndResetPassword(req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+app.get('/api/auth/me', requireAuth, (req, res) => {
+  res.json({ user: req.user });
+});
+
+// -------------------------------------------------------------
+// System & Connection Configuration Endpoints (Protected)
+// -------------------------------------------------------------
+app.get('/api/config', requireAuth, (req, res) => {
   res.json({
+    user: req.user,
     angelOne: AngelOneService.getStatus(),
     gemini: geminiService.getStatus(),
     marketMode: process.env.MARKET_DATA_MODE || 'auto',
@@ -29,8 +85,8 @@ app.get('/api/config', (req, res) => {
   });
 });
 
-// Update keys at runtime safely (saved in memory / session)
-app.post('/api/config', async (req, res) => {
+// Only Admin can update shared Angel One / Gemini keys at runtime
+app.post('/api/config', requireAuth, requireAdmin, async (req, res) => {
   const { angelApiKey, clientCode, pin, totpSecret, geminiApiKey, geminiModel } = req.body;
 
   if (geminiApiKey !== undefined) {
@@ -58,47 +114,81 @@ app.post('/api/config', async (req, res) => {
 });
 
 // -------------------------------------------------------------
-// Market Data Endpoints
+// Market Data Endpoints (Protected, Shared Angel One Feed)
 // -------------------------------------------------------------
-// Get list of supported underlyings
-app.get('/api/underlyings', (req, res) => {
-  res.json({
-    data: DEFAULT_UNDERLYINGS
-  });
+app.get('/api/underlyings', requireAuth, async (req, res) => {
+  try {
+    const data = await AngelOneService.getLiveUnderlyings();
+    res.json({ data });
+  } catch (err) {
+    res.json({ data: DEFAULT_UNDERLYINGS });
+  }
 });
 
-// Get expiry dates for a symbol
-app.get('/api/expiries', (req, res) => {
+app.get('/api/expiries', requireAuth, (req, res) => {
   const expiries = generateExpiryDates();
-  res.json({
-    data: expiries
-  });
+  res.json({ data: expiries });
 });
 
-// Get Option Chain
-app.get('/api/option-chain', async (req, res) => {
+app.get('/api/option-chain', requireAuth, async (req, res) => {
   try {
     const symbol = (req.query.symbol || 'NIFTY').toUpperCase();
     const expiry = req.query.expiry || '';
 
-    // If Angel One is authenticated and live mode requested, attempt live quote fetch
-    if (AngelOneService.isAuthenticated && process.env.MARKET_DATA_MODE === 'live') {
-      // In live mode with Angel One, we combine instrument tokens
-      // For now, if fallback needed, seamless transition
-    }
-
-    const chainData = generateSimulatedOptionChain(symbol, expiry);
+    const chainData = await AngelOneService.getLiveOptionChain(symbol, expiry);
     res.json(chainData);
   } catch (error) {
-    console.error('Error generating option chain:', error);
-    res.status(500).json({ error: 'Failed to retrieve option chain' });
+    console.error('Error fetching option chain:', error);
+    const fallback = generateSimulatedOptionChain((req.query.symbol || 'NIFTY').toUpperCase(), req.query.expiry || '');
+    res.json(fallback);
   }
 });
 
+// Real-Time Server-Sent Events (SSE) Market Stream pushed from Angel One WebSocketV2
+app.get('/api/market-stream', requireAuth, async (req, res) => {
+  const symbol = (req.query.symbol || 'NIFTY').toUpperCase();
+  const expiry = req.query.expiry || '';
+  const chainKey = `${symbol}|${expiry || 'NEAREST'}`;
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  AngelOneService.retainChain(chainKey);
+
+  let closed = false;
+  const sendSnapshot = async (preferWsOnly = true) => {
+    if (closed) return;
+    try {
+      const data = await AngelOneService.getLiveOptionChain(symbol, expiry, preferWsOnly);
+      if (!closed) {
+        res.write(`data: ${JSON.stringify(data)}\n\n`);
+      }
+    } catch (e) { /* ignore transient */ }
+  };
+
+  await sendSnapshot(false);
+
+  const onTick = () => sendSnapshot(true);
+  AngelOneService.on('marketTick', onTick);
+
+  const heartbeat = setInterval(() => {
+    if (!closed) res.write(': ping\n\n');
+  }, 15000);
+
+  req.on('close', () => {
+    closed = true;
+    clearInterval(heartbeat);
+    AngelOneService.off('marketTick', onTick);
+    AngelOneService.releaseChain(chainKey);
+  });
+});
+
 // -------------------------------------------------------------
-// AI Copilot Agent Chat Endpoint
+// AI Copilot Agent Chat Endpoint (Protected)
 // -------------------------------------------------------------
-app.post('/api/ai/chat', async (req, res) => {
+app.post('/api/ai/chat', requireAuth, async (req, res) => {
   try {
     const { message, history, currentAppState } = req.body;
     if (!message || typeof message !== 'string') {
@@ -113,15 +203,163 @@ app.post('/api/ai/chat', async (req, res) => {
   }
 });
 
+// -------------------------------------------------------------
+// Paper Trading Endpoints (Strictly Per-User Virtual Capital)
+// -------------------------------------------------------------
+function getSpotLookupMap() {
+  const map = {};
+  DEFAULT_UNDERLYINGS.forEach(u => { map[u.symbol] = u.spot; });
+  return map;
+}
+
+app.get('/api/paper/status', requireAuth, (req, res) => {
+  paperTradeService.autoSettleExpiredPositions(req.user.id, getSpotLookupMap());
+  res.json(paperTradeService.getStatus(req.user.id));
+});
+
+app.post('/api/paper/config', requireAuth, (req, res) => {
+  try {
+    const { fund, resetAll } = req.body;
+    const status = paperTradeService.setFund(req.user.id, fund, Boolean(resetAll));
+    res.json({ message: 'Paper trade funds updated', status });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/paper/positions', requireAuth, (req, res) => {
+  const autoSettled = paperTradeService.autoSettleExpiredPositions(req.user.id, getSpotLookupMap());
+  res.json({
+    positions: paperTradeService.getPositions(req.user.id),
+    status: paperTradeService.getStatus(req.user.id),
+    autoSettled
+  });
+});
+
+app.post('/api/paper/positions/ltp', requireAuth, (req, res) => {
+  try {
+    const { priceMap } = req.body;
+    const positions = paperTradeService.updatePositionsLtp(req.user.id, priceMap || {});
+    res.json({ positions, status: paperTradeService.getStatus(req.user.id) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/paper/order', requireAuth, (req, res) => {
+  try {
+    const result = paperTradeService.placeOrder(req.user.id, req.body);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/paper/order/basket', requireAuth, (req, res) => {
+  try {
+    const { legs, meta } = req.body;
+    const result = paperTradeService.placeBasketOrders(req.user.id, legs, meta || {});
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/paper/squareoff', requireAuth, (req, res) => {
+  try {
+    const { positionId, exitPrice } = req.body;
+    const result = paperTradeService.squareOff(req.user.id, positionId, exitPrice ?? null);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/paper/squareoff-all', requireAuth, (req, res) => {
+  try {
+    const result = paperTradeService.squareOffAll(req.user.id);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/paper/orders', requireAuth, (req, res) => {
+  res.json({ orders: paperTradeService.getOrders(req.user.id) });
+});
+
+app.get('/api/paper/ledger', requireAuth, (req, res) => {
+  const { period, month, from, to } = req.query;
+  const ledger = paperTradeService.getLedger(req.user.id, { period, month, from, to });
+  res.json(ledger);
+});
+
+// -------------------------------------------------------------
+// Saved Strategy Baskets Endpoints (Per-User)
+// -------------------------------------------------------------
+app.get('/api/baskets', requireAuth, (req, res) => {
+  res.json({ baskets: paperTradeService.getBaskets(req.user.id) });
+});
+
+app.post('/api/baskets', requireAuth, (req, res) => {
+  try {
+    const { name, underlying, legs } = req.body;
+    const basket = paperTradeService.saveBasket(req.user.id, name, underlying, legs);
+    res.json({ basket, baskets: paperTradeService.getBaskets(req.user.id) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/baskets/:id', requireAuth, (req, res) => {
+  const result = paperTradeService.deleteBasket(req.user.id, req.params.id);
+  res.json(result);
+});
+
+app.post('/api/baskets/:id/execute', requireAuth, (req, res) => {
+  try {
+    const baskets = paperTradeService.getBaskets(req.user.id);
+    const basket = baskets.find(b => b.id === req.params.id);
+    if (!basket) {
+      return res.status(404).json({ error: 'Basket not found' });
+    }
+    const result = paperTradeService.placeBasketOrders(req.user.id, basket.legs, {
+      symbol: basket.underlying,
+      strategyName: basket.name,
+      lotSize: req.body?.lotSize,
+      spotPrice: req.body?.spotPrice
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// -------------------------------------------------------------
+// Strategy Backtest Endpoints (Per-User History)
+// -------------------------------------------------------------
+app.post('/api/backtest/run', requireAuth, (req, res) => {
+  try {
+    const result = backtestService.runBacktest({ ...(req.body || {}), userId: req.user.id });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/backtest/history', requireAuth, (req, res) => {
+  res.json({ history: backtestService.getHistory(req.user.id) });
+});
+
 // Serve frontend for all standard routes
 app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// Start Express server
-app.listen(PORT, async () => {
+// Start Express server on 0.0.0.0 (supports Termux, LAN, and tunnels)
+app.listen(PORT, '0.0.0.0', async () => {
   console.log(`=======================================================`);
-  console.log(` Option Strategy Analyzer running on http://localhost:${PORT}`);
+  console.log(` Option Strategy Analyzer running on http://0.0.0.0:${PORT}`);
   console.log(` Angel One SmartAPI: ${AngelOneService.isConfigured() ? 'CONFIGURED' : 'PENDING KEYS (Simulation active)'}`);
   if (AngelOneService.isConfigured()) {
     try {
@@ -136,6 +374,6 @@ app.listen(PORT, async () => {
     }
   }
   console.log(` Google Gemini API:  ${geminiService.isConfigured() ? 'CONFIGURED (' + geminiService.model + ')' : 'PENDING KEY (High-grade offline agent active)'}`);
-  console.log(` Responsive UI: Full-width edge-to-edge layout ready`);
+  console.log(` Multi-User Auth:    JWT + Email OTP active`);
   console.log(`=======================================================`);
 });

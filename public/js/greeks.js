@@ -113,6 +113,8 @@ const GreeksEngine = {
   evaluateStrategy(legs, spotPrice, lotSize, targetDaysForward = 0, ivShiftPercent = 0) {
     if (!legs || legs.length === 0) {
       return {
+        netPremium: 0,
+        netType: 'Debit / Credit',
         totalNetDebit: 0,
         totalNetCredit: 0,
         maxProfit: 0,
@@ -263,22 +265,8 @@ const GreeksEngine = {
       rrRatio = 'Unlimited Risk';
     }
 
-    // Estimated Margin Requirement (approximate Indian exchange SPAN+Exposure)
-    let margin = 0;
-    const sellLegs = legs.filter(l => l.action === 'SELL');
-    const buyLegs = legs.filter(l => l.action === 'BUY');
-    
-    if (sellLegs.length > 0) {
-      // Hedged margin estimate
-      margin = sellLegs.length * (spotPrice * lotSize * 0.12);
-      if (buyLegs.length > 0) {
-        // Margin benefit from spread
-        margin = margin * 0.45;
-      }
-    } else {
-      // Net debit for buy only
-      margin = Math.abs(Math.min(0, netPremium));
-    }
+    // Estimated Margin Requirement (Spread-aware Indian NSE/BSE SPAN + Exposure)
+    const margin = this.calculateStrategyMargin(legs, spotPrice, lotSize);
 
     return {
       netPremium: Math.round(netPremium),
@@ -295,6 +283,64 @@ const GreeksEngine = {
       marginRequired: Math.round(margin),
       points
     };
+  },
+
+  // Spread-aware NSE/BSE SPAN + Exposure Margin Calculator
+  calculateStrategyMargin(legs, spotPrice, lotSize) {
+    if (!legs || legs.length === 0) return 0;
+
+    const sellLegs = legs.filter(l => l.action === 'SELL');
+    const buyLegs = legs.filter(l => l.action === 'BUY');
+
+    let netDebit = 0;
+    legs.forEach(l => {
+      const qty = (l.lots || 1) * lotSize;
+      netDebit += (l.action === 'BUY' ? 1 : -1) * (Number(l.price) || 0) * qty;
+    });
+
+    if (sellLegs.length === 0) {
+      return Math.max(0, Math.round(netDebit));
+    }
+
+    const calcSideMargin = (optType) => {
+      const sells = sellLegs.filter(l => l.optionType === optType).map(l => ({ ...l, remQty: (l.lots || 1) * lotSize }));
+      const buys = buyLegs.filter(l => l.optionType === optType).map(l => ({ ...l, remQty: (l.lots || 1) * lotSize }));
+      if (sells.length === 0) return 0;
+
+      let sideMargin = 0;
+      sells.forEach(s => {
+        // Pair with protective buy legs of same optionType
+        buys.forEach(b => {
+          if (s.remQty > 0 && b.remQty > 0) {
+            const paired = Math.min(s.remQty, b.remQty);
+            const spreadWidth = Math.abs(s.strike - b.strike);
+            const spreadRisk = spreadWidth * paired;
+            const hedgedExposure = spotPrice * paired * 0.02;
+            sideMargin += spreadRisk + hedgedExposure;
+            s.remQty -= paired;
+            b.remQty -= paired;
+          }
+        });
+        // Any remaining naked sell qty
+        if (s.remQty > 0) {
+          sideMargin += spotPrice * s.remQty * 0.11;
+        }
+      });
+      return sideMargin;
+    };
+
+    const ceMargin = calcSideMargin('CE');
+    const peMargin = calcSideMargin('PE');
+
+    // On NSE, short CE + short PE cannot both expire ITM -> max side + 35% of other side
+    let totalMargin = 0;
+    if (ceMargin > 0 && peMargin > 0) {
+      totalMargin = Math.max(ceMargin, peMargin) + 0.35 * Math.min(ceMargin, peMargin);
+    } else {
+      totalMargin = ceMargin + peMargin;
+    }
+
+    return Math.max(1000, Math.round(totalMargin + Math.max(0, netDebit)));
   }
 };
 
