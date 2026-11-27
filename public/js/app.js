@@ -47,13 +47,15 @@ class OptionAnalyzerApp {
 
     this.initTheme();
     this.initUiEvents();
-    await this.fetchSystemConfig();
 
     const savedUnderlying = localStorage.getItem('stratx_underlying');
     if (savedUnderlying) this.currentUnderlying = savedUnderlying;
 
-    await this.fetchUnderlyings();
-    await this.loadOptionChain();
+    await Promise.all([
+      this.fetchSystemConfig(),
+      this.fetchUnderlyings(),
+      this.loadOptionChain()
+    ]);
 
     // Restore saved strategy basket legs if available, else default Bull Call Spread
     let restored = false;

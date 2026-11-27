@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const zlib = require('zlib');
 const {
   AngelOneService,
   DEFAULT_UNDERLYINGS,
@@ -18,6 +19,28 @@ const PORT = process.env.PORT || 3000;
 
 app.use(cors());
 app.use(express.json());
+
+// Lightweight gzip compression for faster transfers over Cloudflare/remote tunnels (skip SSE)
+app.use((req, res, next) => {
+  if (req.path === '/api/market-stream') return next();
+  const acceptEnc = req.headers['accept-encoding'] || '';
+  if (!acceptEnc.includes('gzip')) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    const payload = Buffer.from(JSON.stringify(body));
+    if (payload.length < 1024) return origJson(body);
+    zlib.gzip(payload, (err, compressed) => {
+      if (err) return origJson(body);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(compressed);
+    });
+  };
+  next();
+});
+
 app.use(express.static(path.join(__dirname, 'public')));
 
 // -------------------------------------------------------------
@@ -151,9 +174,11 @@ app.get('/api/market-stream', requireAuth, async (req, res) => {
   const chainKey = `${symbol}|${expiry || 'NEAREST'}`;
 
   res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
+  res.write(': connected\n\n');
 
   AngelOneService.retainChain(chainKey);
 
@@ -359,7 +384,7 @@ app.get('*', (req, res) => {
 // Start Express server on 0.0.0.0 (supports Termux, LAN, and tunnels)
 app.listen(PORT, '0.0.0.0', async () => {
   console.log(`=======================================================`);
-  console.log(` Option Strategy Analyzer running on http://0.0.0.0:${PORT}`);
+  console.log(` Option Strategy Analyzer running on http://localhost:${PORT}`);
   console.log(` Angel One SmartAPI: ${AngelOneService.isConfigured() ? 'CONFIGURED' : 'PENDING KEYS (Simulation active)'}`);
   if (AngelOneService.isConfigured()) {
     try {

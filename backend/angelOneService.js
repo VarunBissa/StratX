@@ -43,10 +43,10 @@ class AngelOneService extends EventEmitter {
     this.refreshToken = null;
     this.feedToken = null;
     this.isAuthenticated = false;
-    this.baseUrl = 'https://apiconnect.angelbroking.com';
+    this.baseUrl = 'https://apiconnect.angelone.in';
 
     // Rate-limiters (per client code)
-    this.lastQuoteCallMs = 0;      // Quote limit: 10 req/sec -> enforce >= 160ms spacing
+    this.lastQuoteCallMs = 0;      // Quote limit: 1 req/sec -> enforce >= 1050ms spacing
     this.lastGreekCallMs = 0;      // OptionGreek limit: 1 req/sec -> enforce >= 1100ms spacing
     this.quoteChain = Promise.resolve();
     this.greekChain = Promise.resolve();
@@ -58,6 +58,8 @@ class AngelOneService extends EventEmitter {
     this.lastGoodChainCache = new Map();
     this.greekCache = new Map();   // 60s cache for real optionGreek API anchor
     this.spotCache = new Map();
+    this.restQuoteCache = new Map(); // token -> { data, ts }
+    this.chainRestSeedTs = new Map(); // chainKey -> last REST seed timestamp
     this.prevCloseMap = new Map(); // token -> official previous day's close price
     this.baselineOiMap = new Map();
 
@@ -336,23 +338,31 @@ class AngelOneService extends EventEmitter {
   }
 
   scheduleQuoteCall(fn) {
-    this.quoteChain = this.quoteChain.then(async () => {
-      const wait = Math.max(0, 160 - (Date.now() - this.lastQuoteCallMs));
+    const run = this.quoteChain.then(async () => {
+      const wait = Math.max(0, 1050 - (Date.now() - this.lastQuoteCallMs));
       if (wait > 0) await new Promise(r => setTimeout(r, wait));
-      this.lastQuoteCallMs = Date.now();
-      return fn();
+      try {
+        return await fn();
+      } finally {
+        this.lastQuoteCallMs = Date.now();
+      }
     });
-    return this.quoteChain;
+    this.quoteChain = run.catch(() => {});
+    return run;
   }
 
   scheduleGreekCall(fn) {
-    this.greekChain = this.greekChain.then(async () => {
+    const run = this.greekChain.then(async () => {
       const wait = Math.max(0, 1100 - (Date.now() - this.lastGreekCallMs));
       if (wait > 0) await new Promise(r => setTimeout(r, wait));
-      this.lastGreekCallMs = Date.now();
-      return fn();
+      try {
+        return await fn();
+      } finally {
+        this.lastGreekCallMs = Date.now();
+      }
     });
-    return this.greekChain;
+    this.greekChain = run.catch(() => {});
+    return run;
   }
 
   async fetchQuotesBatch(exchangeTokens) {
@@ -375,8 +385,16 @@ class AngelOneService extends EventEmitter {
           }
           return [];
         } catch (err) {
-          console.warn(`[AngelOne] Quote batch attempt ${attempt + 1} error:`, err.response?.data?.message || err.message);
-          if (attempt === 0) await new Promise(r => setTimeout(r, 500));
+          const status = err.response?.status;
+          if (status === 401) {
+            await this.login();
+          }
+          if (attempt === 0) {
+            const backoffMs = (status === 403 || status === 429) ? 1100 : 500;
+            await new Promise(r => setTimeout(r, backoffMs));
+          } else {
+            console.warn(`[AngelOne] Quote batch failed (${status || 'ERR'}):`, err.response?.data?.message || err.message);
+          }
         }
       }
       return [];
@@ -474,6 +492,9 @@ class AngelOneService extends EventEmitter {
   }
 
   async getLiveUnderlyings() {
+    if (this.underlyingsCache && (Date.now() - this.underlyingsCache.ts) < 3000) {
+      return this.underlyingsCache.data;
+    }
     if (!this.isAuthenticated) await this.login();
     if (!this.isAuthenticated) {
       return DEFAULT_UNDERLYINGS.map(u => ({ ...u, changePct: 0, dataSource: 'Simulated' }));
@@ -482,13 +503,17 @@ class AngelOneService extends EventEmitter {
     const nseTokens = DEFAULT_UNDERLYINGS.filter(u => u.exchange === 'NSE').map(u => u.spotToken);
     const bseTokens = DEFAULT_UNDERLYINGS.filter(u => u.exchange === 'BSE').map(u => u.spotToken);
 
-    const fetched = await this.fetchQuotesBatch({ NSE: nseTokens, BSE: bseTokens });
+    const allWsFresh = DEFAULT_UNDERLYINGS.every(u => {
+      const t = this.liveTickMap.get(String(u.spotToken));
+      return t && t.ltp > 0 && (Date.now() - t.ts) < 15000;
+    });
+    const fetched = allWsFresh ? [] : await this.fetchQuotesBatch({ NSE: nseTokens, BSE: bseTokens });
     const byToken = new Map();
     fetched.forEach(q => {
       if (q.symbolToken) byToken.set(String(q.symbolToken), q);
     });
 
-    return DEFAULT_UNDERLYINGS.map(u => {
+    const result = DEFAULT_UNDERLYINGS.map(u => {
       const wsTick = this.liveTickMap.get(String(u.spotToken));
       const q = byToken.get(String(u.spotToken));
       if (wsTick && wsTick.ltp > 0) {
@@ -511,6 +536,8 @@ class AngelOneService extends EventEmitter {
         dataSource: cached ? 'Angel One Cached' : 'Simulated'
       };
     });
+    this.underlyingsCache = { ts: Date.now(), data: result };
+    return result;
   }
 
   parseScripExpiry(expStr) {
@@ -627,15 +654,29 @@ class AngelOneService extends EventEmitter {
     // Subscribe WebSocketV2 to these exact tokens for sub-second updates (multi-chain safe)
     this.subscribeForChain(upperSym, underlying.exchange, underlying.spotToken, underlying.optExchange, tokens, matchedExpiry.formatted);
 
-    // Fetch REST quotes only for initial fill or when WS ticks are not yet populated
+    // Fetch REST quotes only for initial fill or when WS ticks are not yet populated (with 15s cooldown per chain)
     const quoteByToken = new Map();
-    const needRestQuotes = !preferWsOnly || tokens.some(t => !this.liveTickMap.has(String(t)));
+    const nowTs = Date.now();
+    tokens.forEach(t => {
+      const cachedQ = this.restQuoteCache.get(String(t));
+      if (cachedQ && (nowTs - cachedQ.ts) < 30000) {
+        quoteByToken.set(String(t), cachedQ.data);
+      }
+    });
+    const lastSeedTs = this.chainRestSeedTs.get(cacheKey) || 0;
+    const hasMissingTokens = tokens.some(t => !this.liveTickMap.has(String(t)) && !quoteByToken.has(String(t)));
+    const needRestQuotes = !preferWsOnly || (hasMissingTokens && (nowTs - lastSeedTs) > 15000);
     if (needRestQuotes) {
+      this.chainRestSeedTs.set(cacheKey, nowTs);
       for (let i = 0; i < tokens.length; i += 50) {
         const chunk = tokens.slice(i, i + 50);
         const batchRes = await this.fetchQuotesBatch({ [underlying.optExchange]: chunk });
         batchRes.forEach(q => {
-          if (q.symbolToken) quoteByToken.set(String(q.symbolToken), q);
+          if (q.symbolToken) {
+            const tok = String(q.symbolToken);
+            quoteByToken.set(tok, q);
+            this.restQuoteCache.set(tok, { data: q, ts: Date.now() });
+          }
         });
       }
     }
