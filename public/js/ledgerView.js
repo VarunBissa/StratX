@@ -79,10 +79,12 @@ class LedgerViewManager {
     const s = this.ledgerData.summary;
     const tEl = document.getElementById('ldgTotalTrades');
     const wEl = document.getElementById('ldgWinRate');
+    const cEl = document.getElementById('ldgTotalCharges');
     const pEl = document.getElementById('ldgTotalPnl');
 
     if (tEl) tEl.textContent = s.totalTrades;
     if (wEl) wEl.textContent = `${s.winRate}%`;
+    if (cEl) cEl.textContent = `₹${(s.totalCharges || 0).toLocaleString('en-IN')}`;
     if (pEl) {
       pEl.textContent = `${s.totalRealizedPnl >= 0 ? '+' : ''}₹${s.totalRealizedPnl.toLocaleString('en-IN')}`;
       pEl.className = s.totalRealizedPnl >= 0 ? 'text-success' : 'text-danger';
@@ -127,12 +129,13 @@ class LedgerViewManager {
           <th>TRADES</th>
           <th>WIN RATE</th>
           <th>REALIZED P&amp;L</th>
+          <th>CHARGES</th>
           <th>NET P&amp;L</th>
         </tr>
       `;
       const rows = this.ledgerData.monthly || [];
       if (rows.length === 0) {
-        tbody.innerHTML = '<tr class="empty-row"><td colspan="5">No monthly paper trade data yet.</td></tr>';
+        tbody.innerHTML = '<tr class="empty-row"><td colspan="6">No monthly paper trade data yet.</td></tr>';
         return;
       }
       tbody.innerHTML = rows.map(r => `
@@ -141,6 +144,7 @@ class LedgerViewManager {
           <td>${r.trades}</td>
           <td>${r.winRate}%</td>
           <td class="${r.realizedPnl >= 0 ? 'text-success' : 'text-danger'}">${r.realizedPnl >= 0 ? '+' : ''}₹${r.realizedPnl.toLocaleString('en-IN')}</td>
+          <td>₹${(r.charges || 0).toLocaleString('en-IN')}</td>
           <td class="${r.netPnl >= 0 ? 'text-success' : 'text-danger'}"><strong>${r.netPnl >= 0 ? '+' : ''}₹${r.netPnl.toLocaleString('en-IN')}</strong></td>
         </tr>
       `).join('');
@@ -154,15 +158,21 @@ class LedgerViewManager {
           <th>QTY</th>
           <th>ENTRY</th>
           <th>EXIT</th>
+          <th>CHARGES</th>
           <th>NET P&amp;L</th>
         </tr>
       `;
       const rows = this.ledgerData.trades || [];
       if (rows.length === 0) {
-        tbody.innerHTML = '<tr class="empty-row"><td colspan="8">No closed paper trades yet.</td></tr>';
+        tbody.innerHTML = '<tr class="empty-row"><td colspan="9">No closed paper trades yet.</td></tr>';
         return;
       }
-      tbody.innerHTML = rows.map(t => `
+      tbody.innerHTML = rows.map(t => {
+        const bd = t.chargesBreakdown;
+        const tip = bd
+          ? `Brok: ₹${bd.brokerage} | STT: ₹${bd.stt} | Txn: ₹${bd.txnCharges} | GST: ₹${bd.gst} | Stamp: ₹${bd.stampDuty}`
+          : 'Simulated NSE F&O statutory charges';
+        return `
         <tr>
           <td>${t.date}</td>
           <td><strong>${t.symbol}</strong></td>
@@ -171,9 +181,11 @@ class LedgerViewManager {
           <td>${t.qty}</td>
           <td>₹${t.entryPrice}</td>
           <td>₹${t.exitPrice}</td>
+          <td title="${tip}">₹${(t.charges || 0).toLocaleString('en-IN')}</td>
           <td class="${t.netPnl >= 0 ? 'text-success' : 'text-danger'}"><strong>${t.netPnl >= 0 ? '+' : ''}₹${t.netPnl.toLocaleString('en-IN')}</strong></td>
         </tr>
-      `).join('');
+      `;
+      }).join('');
     }
   }
 
@@ -182,10 +194,10 @@ class LedgerViewManager {
       this.app.showToast('No closed trades to export', 'info');
       return;
     }
-    const headers = ['Date', 'Month', 'Symbol', 'Strike', 'Type', 'Action', 'Qty', 'EntryPrice', 'ExitPrice', 'NetPnL'];
+    const headers = ['Date', 'Month', 'Symbol', 'Strike', 'Type', 'Action', 'Qty', 'EntryPrice', 'ExitPrice', 'Charges', 'NetPnL'];
     const lines = [headers.join(',')];
     this.ledgerData.trades.forEach(t => {
-      lines.push([t.date, t.month, t.symbol, t.strike, t.optionType, t.action, t.qty, t.entryPrice, t.exitPrice, t.netPnl].join(','));
+      lines.push([t.date, t.month, t.symbol, t.strike, t.optionType, t.action, t.qty, t.entryPrice, t.exitPrice, t.charges || 0, t.netPnl].join(','));
     });
 
     const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });

@@ -1,4 +1,4 @@
-const { DEFAULT_UNDERLYINGS } = require('./angelOneService');
+const { DEFAULT_UNDERLYINGS, AngelOneService } = require('./angelOneService');
 
 // Black-Scholes helpers for historical option pricing during backtest
 function normCdf(x) {
@@ -140,7 +140,41 @@ class BacktestService {
     }
   }
 
-  runBacktest({ symbol = 'NIFTY', strategy = 'iron_condor', dateFrom, dateTo, entryRule = 'weekly', exitRule = 'expiry', lots = 1 }) {
+  async fetchRealSeries(underlying, dateFrom, dateTo) {
+    try {
+      const candles = await AngelOneService.fetchHistoricalCandles(
+        underlying.exchange,
+        underlying.spotToken,
+        'ONE_DAY',
+        `${dateFrom} 09:15`,
+        `${dateTo} 15:30`
+      );
+      if (!Array.isArray(candles) || candles.length < 5) return null;
+
+      const defaultVol = underlying.symbol === 'BANKNIFTY' ? 17.5 : (underlying.symbol === 'NIFTY' ? 13.5 : 22);
+      return candles.map((c, idx) => {
+        // Estimate annualized IV from Parkinson high-low range or close-to-close move
+        let estIv = defaultVol;
+        if (c.high > 0 && c.low > 0 && c.high > c.low) {
+          const parkinson = Math.sqrt((1 / (4 * Math.log(2))) * Math.pow(Math.log(c.high / c.low), 2)) * Math.sqrt(252) * 100;
+          estIv = Math.min(45, Math.max(9, parkinson));
+        } else if (idx > 0 && candles[idx - 1].close > 0) {
+          const ret = Math.abs(Math.log(c.close / candles[idx - 1].close)) * Math.sqrt(252) * 100;
+          estIv = Math.min(45, Math.max(9, ret));
+        }
+        return {
+          date: c.date,
+          close: c.close,
+          iv: parseFloat(estIv.toFixed(1))
+        };
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async runBacktest(params = {}) {
+    const { symbol = 'NIFTY', strategy = 'iron_condor', dateFrom, dateTo, entryRule = 'weekly', exitRule = 'expiry', lots = 1 } = params;
     const underlying = DEFAULT_UNDERLYINGS.find(u => u.symbol === symbol.toUpperCase()) || DEFAULT_UNDERLYINGS[0];
     const lotSize = underlying.lotSize;
     const strikeGap = underlying.strikeGap;
@@ -149,7 +183,9 @@ class BacktestService {
     const toDate = dateTo || new Date().toISOString().split('T')[0];
     const fromDate = dateFrom || new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
-    const series = this.generateHistoricalSeries(underlying.symbol, fromDate, toDate, underlying.spot);
+    const realSeries = await this.fetchRealSeries(underlying, fromDate, toDate);
+    const series = realSeries || this.generateHistoricalSeries(underlying.symbol, fromDate, toDate, underlying.spot);
+    const dataSourceLabel = realSeries ? 'Angel One Historical Candles' : 'Simulated Historical Black-Scholes Engine';
     const stepDays = entryRule === 'monthly' ? 20 : 5;
 
     const trades = [];
@@ -242,7 +278,7 @@ class BacktestService {
       entryRule,
       exitRule,
       lots: parseInt(lots) || 1,
-      dataSource: 'Simulated Historical Black-Scholes Engine',
+      dataSource: dataSourceLabel,
       summary: {
         totalTrades,
         winners: winners.length,

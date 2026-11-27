@@ -114,7 +114,8 @@ class PaperTradeService {
     const positions = this.getPositions(userId);
     const ledger = this.readJson(files.ledger, []);
 
-    const realizedPnl = ledger.reduce((sum, t) => sum + (Number(t.pnl) || 0), 0);
+    const realizedPnl = ledger.reduce((sum, t) => sum + (Number(t.netPnl ?? t.pnl) || 0), 0);
+    const totalCharges = ledger.reduce((sum, t) => sum + (Number(t.charges) || 0), 0);
     const usedMargin = positions.reduce((sum, p) => sum + (Number(p.marginBlocked) || 0), 0);
     const unrealizedPnl = positions.reduce((sum, p) => sum + (Number(p.unrealizedPnl) || 0), 0);
 
@@ -128,11 +129,46 @@ class PaperTradeService {
       usedMargin: Math.round(usedMargin),
       availableFund,
       realizedPnl: Math.round(realizedPnl),
+      totalCharges: Math.round(totalCharges),
       unrealizedPnl: Math.round(unrealizedPnl),
       netPnl: Math.round(realizedPnl + unrealizedPnl),
       openPositionsCount: positions.length,
       closedTradesCount: ledger.length,
       updatedAt: config.updatedAt
+    };
+  }
+
+  // -------------------------------------------------------------
+  // Simulated NSE F&O Brokerage & Statutory Charges (Paper Only)
+  // -------------------------------------------------------------
+  estimateCharges(action, optionType, qty, entryPrice, exitPrice = null) {
+    const q = Math.max(1, Number(qty) || 1);
+    const entryVal = Math.max(0, Number(entryPrice) || 0) * q;
+    const exitVal = exitPrice !== null && exitPrice !== undefined ? Math.max(0, Number(exitPrice) || 0) * q : 0;
+    const hasExit = exitPrice !== null && exitPrice !== undefined;
+    const isBuyEntry = String(action || 'BUY').toUpperCase() === 'BUY';
+    const isFut = String(optionType || 'CE').toUpperCase() === 'FUT';
+
+    const buyTurnover = (isBuyEntry ? entryVal : 0) + (!isBuyEntry && hasExit ? exitVal : 0);
+    const sellTurnover = (!isBuyEntry ? entryVal : 0) + (isBuyEntry && hasExit ? exitVal : 0);
+    const totalTurnover = buyTurnover + sellTurnover;
+
+    const brokerage = hasExit ? 40 : 20; // ₹20 per executed paper order leg
+    const stt = isFut ? sellTurnover * 0.000125 : sellTurnover * 0.000625;
+    const txnCharges = totalTurnover * (isFut ? 0.000019 : 0.00053);
+    const sebiCharges = (totalTurnover / 10000000) * 10;
+    const stampDuty = buyTurnover * (isFut ? 0.00002 : 0.00003);
+    const gst = (brokerage + txnCharges + sebiCharges) * 0.18;
+    const totalCharges = Math.round(brokerage + stt + txnCharges + sebiCharges + stampDuty + gst);
+
+    return {
+      brokerage: Math.round(brokerage),
+      stt: parseFloat(stt.toFixed(2)),
+      txnCharges: parseFloat(txnCharges.toFixed(2)),
+      sebiCharges: parseFloat(sebiCharges.toFixed(2)),
+      stampDuty: parseFloat(stampDuty.toFixed(2)),
+      gst: parseFloat(gst.toFixed(2)),
+      totalCharges
     };
   }
 
@@ -338,6 +374,10 @@ class PaperTradeService {
       ltp: price,
       iv: Number(orderInput.iv) || 14.5,
       marginBlocked: marginRequired,
+      slPercent: orderInput.slPercent !== undefined && orderInput.slPercent !== null ? Number(orderInput.slPercent) : null,
+      targetPercent: orderInput.targetPercent !== undefined && orderInput.targetPercent !== null ? Number(orderInput.targetPercent) : null,
+      trailPercent: orderInput.trailPercent !== undefined && orderInput.trailPercent !== null ? Number(orderInput.trailPercent) : null,
+      peakMtm: 0,
       strategyName: orderInput.strategyName || 'Manual Paper Trade',
       openedAt: now
     };
@@ -426,6 +466,108 @@ class PaperTradeService {
     return this.getPositions(userId);
   }
 
+  setPositionRiskConfig(userId, positionId, { slPercent = null, targetPercent = null, trailPercent = null } = {}) {
+    const files = this.getUserFiles(userId);
+    const positions = this.readJson(files.positions, []);
+    const pos = positions.find(p => p.id === positionId);
+    if (!pos) throw new Error('Open paper position not found');
+
+    const parseRule = (v) => {
+      if (v === '' || v === null || v === undefined) return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? parseFloat(n.toFixed(2)) : null;
+    };
+
+    pos.slPercent = parseRule(slPercent);
+    pos.targetPercent = parseRule(targetPercent);
+    pos.trailPercent = parseRule(trailPercent);
+    if (pos.peakMtm === undefined) pos.peakMtm = 0;
+
+    this.writeJson(files.positions, positions);
+    return { position: pos, positions: this.getPositions(userId), status: this.getStatus(userId) };
+  }
+
+  checkAndAutoExit(userId) {
+    const files = this.getUserFiles(userId);
+    const positions = this.readJson(files.positions, []);
+    if (positions.length === 0) return [];
+
+    let peakUpdated = false;
+    const toExit = [];
+
+    for (const pos of positions) {
+      const hasRules = (pos.slPercent > 0) || (pos.targetPercent > 0) || (pos.trailPercent > 0);
+      if (!hasRules) continue;
+
+      const mult = pos.action === 'BUY' ? 1 : -1;
+      const ltp = Number(pos.ltp ?? pos.entryPrice);
+      const unrealizedPnl = (ltp - pos.entryPrice) * mult * pos.qty;
+      const entryValue = Math.max(100, pos.entryPrice * pos.qty);
+
+      if (unrealizedPnl > (Number(pos.peakMtm) || 0)) {
+        pos.peakMtm = Math.round(unrealizedPnl);
+        peakUpdated = true;
+      }
+
+      if (pos.slPercent > 0 && unrealizedPnl <= -(entryValue * (pos.slPercent / 100))) {
+        toExit.push({ id: pos.id, ltp, reason: `Auto SL ${pos.slPercent}%` });
+      } else if (pos.targetPercent > 0 && unrealizedPnl >= (entryValue * (pos.targetPercent / 100))) {
+        toExit.push({ id: pos.id, ltp, reason: `Auto Target ${pos.targetPercent}%` });
+      } else if (pos.trailPercent > 0 && pos.peakMtm > 0 && unrealizedPnl <= (pos.peakMtm - entryValue * (pos.trailPercent / 100))) {
+        toExit.push({ id: pos.id, ltp, reason: `Trailing SL ${pos.trailPercent}%` });
+      }
+    }
+
+    if (peakUpdated) {
+      this.writeJson(files.positions, positions);
+    }
+
+    const autoExited = [];
+    for (const item of toExit) {
+      try {
+        const res = this.squareOff(userId, item.id, item.ltp, item.reason);
+        autoExited.push(res.closedTrade);
+      } catch (e) { /* ignore if already closed */ }
+    }
+    return autoExited;
+  }
+
+  rollPosition(userId, positionId, { newStrike, newExpiry, newPrice, spotPrice } = {}) {
+    const files = this.getUserFiles(userId);
+    const positions = this.readJson(files.positions, []);
+    const pos = positions.find(p => p.id === positionId);
+    if (!pos) throw new Error('Open paper position not found');
+
+    const targetStrike = Number(newStrike) || pos.strike;
+    const targetExpiry = newExpiry || pos.expiry || 'Current';
+    const targetPrice = Math.max(0.05, Number(newPrice) || Number(pos.ltp) || Number(pos.entryPrice));
+
+    const sqRes = this.squareOff(userId, positionId, null, `Rolled to ${targetStrike} ${targetExpiry}`);
+    const newRes = this.placeOrder(userId, {
+      symbol: pos.symbol,
+      expiry: targetExpiry,
+      strike: targetStrike,
+      optionType: pos.optionType,
+      action: pos.action,
+      lots: pos.lots,
+      lotSize: pos.lotSize,
+      price: targetPrice,
+      iv: pos.iv,
+      spotPrice: Number(spotPrice) || targetStrike,
+      slPercent: pos.slPercent,
+      targetPercent: pos.targetPercent,
+      trailPercent: pos.trailPercent,
+      strategyName: `${pos.strategyName || 'Paper Trade'} (Rolled)`
+    });
+
+    return {
+      closedTrade: sqRes.closedTrade,
+      newPosition: newRes.position,
+      rollPnl: sqRes.closedTrade.netPnl,
+      status: newRes.status
+    };
+  }
+
   squareOff(userId, positionId, exitPriceOverride = null, reasonLabel = null) {
     const files = this.getUserFiles(userId);
     const positions = this.readJson(files.positions, []);
@@ -441,6 +583,9 @@ class PaperTradeService {
 
     const mult = pos.action === 'BUY' ? 1 : -1;
     const realizedPnl = Math.round((exitPrice - pos.entryPrice) * mult * pos.qty);
+    const chargesBreakdown = this.estimateCharges(pos.action, pos.optionType, pos.qty, pos.entryPrice, exitPrice);
+    const charges = chargesBreakdown.totalCharges;
+    const netPnl = realizedPnl - charges;
 
     const now = new Date();
     const iso = now.toISOString();
@@ -468,8 +613,9 @@ class PaperTradeService {
       entryPrice: pos.entryPrice,
       exitPrice,
       pnl: realizedPnl,
-      charges: 0,
-      netPnl: realizedPnl,
+      charges,
+      chargesBreakdown,
+      netPnl,
       strategyName: strategyTag,
       openedAt: pos.openedAt,
       closedAt: iso,
@@ -597,6 +743,7 @@ class PaperTradeService {
       .sort((a, b) => b.month.localeCompare(a.month));
 
     const totalPnl = trades.reduce((s, t) => s + t.netPnl, 0);
+    const totalCharges = trades.reduce((s, t) => s + (Number(t.charges) || 0), 0);
     const totalWins = trades.filter(t => t.netPnl >= 0).length;
 
     return {
@@ -605,7 +752,8 @@ class PaperTradeService {
         wins: totalWins,
         losses: trades.length - totalWins,
         winRate: trades.length > 0 ? Math.round((totalWins / trades.length) * 100) : 0,
-        totalRealizedPnl: Math.round(totalPnl)
+        totalRealizedPnl: Math.round(totalPnl),
+        totalCharges: Math.round(totalCharges)
       },
       daily,
       monthly,

@@ -38,12 +38,15 @@ class OptionAnalyzerApp {
 
   async init() {
     this.chartManager = new PayoffChartManager('payoffCanvas', 'chartTooltip');
+    this.oiDashboard = new OiDashboardManager();
+    this.ivSkewChart = new IvSkewChartManager('ivSkewCanvas');
     this.chainManager = new OptionChainManager('optionChainTableBody');
     this.aiCopilot = new AiCopilotClient('chatMessages', 'chatInput', 'chatForm');
     this.basketManager = new BasketManager(this);
     this.paperTrading = new PaperTradingManager(this);
     this.backtestEngine = new BacktestEngine(this);
     this.ledgerView = new LedgerViewManager(this);
+    this.alertManager = new AlertManager(this);
 
     this.initTheme();
     this.initUiEvents();
@@ -131,6 +134,10 @@ class OptionAnalyzerApp {
         // Resize canvas if switching to strategy or backtest tab
         if (tabId === 'tab-strategy' && this.chartManager) {
           setTimeout(() => this.chartManager.resizeCanvas(), 50);
+        } else if (tabId === 'tab-oi-dashboard' && this.oiDashboard) {
+          setTimeout(() => this.oiDashboard.renderAll(), 50);
+        } else if (tabId === 'tab-greeks' && this.ivSkewChart) {
+          setTimeout(() => this.ivSkewChart.render(), 50);
         } else if (tabId === 'tab-backtest' && this.backtestEngine?.lastResult) {
           setTimeout(() => this.backtestEngine.drawEquityCurve(this.backtestEngine.lastResult.equityCurve), 50);
         }
@@ -590,12 +597,66 @@ class OptionAnalyzerApp {
 
     const showGreeks = document.getElementById('chkShowGreeks')?.checked ?? true;
     this.chainManager.render(data, showGreeks);
+    if (this.oiDashboard) this.oiDashboard.update(data);
+    if (this.ivSkewChart) this.ivSkewChart.update(data);
 
     if (this.paperTrading && !data.stale) {
       this.paperTrading.syncLtpFromChain(data);
     }
 
     this.recalculateStrategy();
+  }
+
+  scheduleRemoteMarginAndCharges(activeLegs) {
+    clearTimeout(this._marginDebounce);
+    const kpiMargin = document.getElementById('kpiMargin');
+    const kpiMarginSub = document.getElementById('kpiMarginSub');
+    const kpiNetType = document.getElementById('kpiNetType');
+    if (!activeLegs || activeLegs.length === 0) {
+      if (kpiMarginSub) kpiMarginSub.textContent = 'Span + Exp';
+      return;
+    }
+
+    this._marginDebounce = setTimeout(async () => {
+      try {
+        const [mRes, cRes] = await Promise.all([
+          StratXAuth.authFetch('/api/margin-estimate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              legs: activeLegs,
+              symbol: this.currentUnderlying,
+              expiry: this.currentExpiry,
+              spotPrice: this.spotPrice,
+              lotSize: this.lotSize
+            })
+          }),
+          StratXAuth.authFetch('/api/charges-estimate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ legs: activeLegs, lotSize: this.lotSize })
+          })
+        ]);
+        if (mRes.ok) {
+          const m = await mRes.json();
+          if (kpiMargin && m.totalMarginRequired > 0) {
+            kpiMargin.textContent = `₹${m.totalMarginRequired.toLocaleString('en-IN')}`;
+            kpiMargin.title = `SPAN: ₹${m.spanMargin.toLocaleString('en-IN')} | Exposure: ₹${m.exposureMargin.toLocaleString('en-IN')} (${m.source})`;
+          }
+          if (kpiMarginSub && m.totalMarginRequired > 0) {
+            kpiMarginSub.textContent = `SPAN ₹${Math.round(m.spanMargin / 1000)}k + Exp ₹${Math.round(m.exposureMargin / 1000)}k`;
+          }
+        }
+        if (cRes.ok) {
+          const c = await cRes.json();
+          if (kpiNetType && c.totalCharges > 0) {
+            kpiNetType.title = `Est. Round-Trip Paper Charges: ₹${c.totalCharges} (Brok: ₹${c.brokerage}, STT: ₹${c.stt}, GST: ₹${c.gst})`;
+            const baseLabel = kpiNetType.textContent.split('•')[0].trim();
+            kpiNetType.textContent = `${baseLabel} • Chg ₹${c.totalCharges}`;
+          }
+        }
+      } catch (e) { /* ignore transient */ }
+    }, 800);
   }
 
   // Load live/simulated option chain
@@ -741,6 +802,8 @@ class OptionAnalyzerApp {
     if (basketMarginEl) {
       basketMarginEl.textContent = `₹${evalResult.marginRequired.toLocaleString('en-IN')}`;
     }
+
+    this.scheduleRemoteMarginAndCharges(activeLegs);
 
     // Update Greeks Tab
     const netDeltaVal = document.getElementById('netDeltaVal');
@@ -1060,6 +1123,12 @@ class OptionAnalyzerApp {
         this.applyChainPayload(data);
       } catch (e) { /* ignore malformed frame */ }
     };
+    this.eventSource.addEventListener('alert', (event) => {
+      try {
+        const triggered = JSON.parse(event.data);
+        if (this.alertManager) this.alertManager.handleTriggeredAlerts(triggered);
+      } catch (e) { /* ignore */ }
+    });
   }
 
   // Real-time live streaming (WebSocketV2 + SSE) or tick simulation (when offline):

@@ -193,6 +193,17 @@ class EmailService {
     });
     return { delivered: true, devFallback: false };
   }
+
+  async sendAlertEmail(toEmail, alert, actualValue) {
+    if (!this.isConfigured() || !toEmail) return { delivered: false };
+    const from = process.env.SMTP_FROM || `"StratX Terminal" <${process.env.SMTP_USER}>`;
+    const transporter = await this.getTransporter();
+    const cond = String(alert.type || '').replace(/_/g, ' ');
+    const subject = `StratX Alert: ${alert.symbol} ${cond} ${alert.value}`;
+    const text = `StratX Market/Paper Alert Triggered\n\nSymbol: ${alert.symbol}\nCondition: ${cond} ${alert.value}\nActual Value: ${actualValue}\nTriggered At: ${alert.triggeredAt}\n\n(Virtual Paper Trading Terminal - No Real Money)`;
+    await transporter.sendMail({ from, to: toEmail, subject, text });
+    return { delivered: true };
+  }
 }
 
 module.exports = new EmailService();

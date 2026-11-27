@@ -124,7 +124,7 @@ class PaperTradingManager {
     if (!tbody) return;
 
     if (this.positions.length === 0) {
-      tbody.innerHTML = '<tr class="empty-row"><td colspan="11">No open paper positions. Click "Execute Paper Trade" on a basket or trade from the Option Chain.</td></tr>';
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="12">No open paper positions. Click "Execute Paper Trade" on a basket or trade from the Option Chain.</td></tr>';
       return;
     }
 
@@ -144,7 +144,18 @@ class PaperTradingManager {
           <td>₹${pos.ltp}</td>
           <td class="${pnlClass}"><strong>${pos.unrealizedPnl >= 0 ? '+' : ''}₹${pos.unrealizedPnl.toLocaleString('en-IN')}</strong></td>
           <td>
-            <button class="btn-sm btn-danger-outline" onclick="window.app.paperTrading.squareOff('${pos.id}')">Square Off</button>
+            <div class="risk-inline-group">
+              <input type="number" class="risk-mini-input" id="sl_${pos.id}" placeholder="SL" value="${pos.slPercent ?? ''}" min="1" title="Auto Stop-Loss %">
+              <input type="number" class="risk-mini-input" id="tgt_${pos.id}" placeholder="Tgt" value="${pos.targetPercent ?? ''}" min="1" title="Auto Target %">
+              <input type="number" class="risk-mini-input" id="trl_${pos.id}" placeholder="Trl" value="${pos.trailPercent ?? ''}" min="1" title="Trailing SL %">
+              <button class="btn-sm" onclick="window.app.paperTrading.saveRiskRules('${pos.id}')" title="Save Auto SL/Target/Trail">Set</button>
+            </div>
+          </td>
+          <td>
+            <div style="display:flex; gap:4px;">
+              <button class="btn-sm btn-secondary-outline" onclick="window.app.paperTrading.openRollModal('${pos.id}')">Roll</button>
+              <button class="btn-sm btn-danger-outline" onclick="window.app.paperTrading.squareOff('${pos.id}')">Square Off</button>
+            </div>
           </td>
         </tr>
       `;
@@ -358,6 +369,11 @@ class PaperTradingManager {
         body: JSON.stringify({ priceMap })
       });
       const data = await res.json();
+      if (Array.isArray(data.autoExited) && data.autoExited.length > 0) {
+        data.autoExited.forEach(t => {
+          this.app.showToast(`[Auto-Exit] ${t.symbol} ${t.strike} ${t.optionType}: ${t.strategyName} | Net P&L: ${t.netPnl >= 0 ? '+' : ''}₹${t.netPnl.toLocaleString('en-IN')}`, t.netPnl >= 0 ? 'success' : 'info');
+        });
+      }
       if (Array.isArray(data.positions)) {
         this.positions = data.positions;
         if (data.status) this.status = data.status;
@@ -366,6 +382,94 @@ class PaperTradingManager {
       }
     } catch (err) {
       // silent
+    }
+  }
+
+  async saveRiskRules(positionId) {
+    const slPercent = document.getElementById(`sl_${positionId}`)?.value || null;
+    const targetPercent = document.getElementById(`tgt_${positionId}`)?.value || null;
+    const trailPercent = document.getElementById(`trl_${positionId}`)?.value || null;
+    try {
+      const res = await StratXAuth.authFetch(`/api/paper/positions/${encodeURIComponent(positionId)}/risk-config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slPercent, targetPercent, trailPercent })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save risk rules');
+      if (Array.isArray(data.positions)) this.positions = data.positions;
+      this.renderPositions();
+      this.app.showToast('[Paper] Auto SL/Target/Trail rules updated', 'success');
+    } catch (err) {
+      this.app.showToast(err.message, 'error');
+    }
+  }
+
+  openRollModal(positionId) {
+    const pos = this.positions.find(p => p.id === positionId);
+    if (!pos) return;
+    this._rollingPosId = positionId;
+
+    const modal = document.getElementById('rollPositionModal');
+    const infoEl = document.getElementById('rollCurrentInfo');
+    const strikeSel = document.getElementById('rollNewStrike');
+    const expSel = document.getElementById('rollNewExpiry');
+    const priceInput = document.getElementById('rollNewPrice');
+
+    if (infoEl) infoEl.textContent = `Rolling ${pos.action} ${pos.lots} lot ${pos.symbol} ${pos.strike} ${pos.optionType} (${pos.expiry})`;
+
+    const chainRows = this.app.chainData?.chain || [];
+    if (strikeSel) {
+      const strikes = chainRows.length > 0 ? chainRows.map(r => r.strike) : [pos.strike - 100, pos.strike - 50, pos.strike, pos.strike + 50, pos.strike + 100];
+      strikeSel.innerHTML = strikes.map(s => `<option value="${s}" ${s === pos.strike ? 'selected' : ''}>${s}</option>`).join('');
+      strikeSel.onchange = () => {
+        const row = chainRows.find(r => r.strike === Number(strikeSel.value));
+        if (row && priceInput) {
+          priceInput.value = pos.optionType === 'CE' ? row.ce.ltp : row.pe.ltp;
+        }
+      };
+    }
+
+    if (expSel) {
+      const exps = this.app.availableExpiries || [{ formatted: pos.expiry || 'Current' }];
+      expSel.innerHTML = exps.map(e => `<option value="${e.formatted}" ${e.formatted === pos.expiry ? 'selected' : ''}>${e.formatted}</option>`).join('');
+    }
+
+    if (priceInput) priceInput.value = pos.ltp || pos.entryPrice;
+
+    const closeBtn = document.getElementById('btnCloseRollModal');
+    const cancelBtn = document.getElementById('btnCancelRoll');
+    const confirmBtn = document.getElementById('btnConfirmRoll');
+    if (closeBtn) closeBtn.onclick = () => modal?.classList.remove('active');
+    if (cancelBtn) cancelBtn.onclick = () => modal?.classList.remove('active');
+    if (confirmBtn) confirmBtn.onclick = () => this.confirmRoll();
+
+    if (modal) modal.classList.add('active');
+  }
+
+  async confirmRoll() {
+    if (!this._rollingPosId) return;
+    const newStrike = Number(document.getElementById('rollNewStrike')?.value);
+    const newExpiry = document.getElementById('rollNewExpiry')?.value;
+    const newPrice = Number(document.getElementById('rollNewPrice')?.value);
+
+    try {
+      const res = await StratXAuth.authFetch(`/api/paper/positions/${encodeURIComponent(this._rollingPosId)}/roll`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newStrike, newExpiry, newPrice, spotPrice: this.app.spotPrice })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Position roll failed');
+
+      document.getElementById('rollPositionModal')?.classList.remove('active');
+      await this.refreshAll();
+      this.app.showToast(
+        `[Paper] Rolled to ${newStrike} (${newExpiry}) | Closed P&L: ${data.rollPnl >= 0 ? '+' : ''}₹${data.rollPnl.toLocaleString('en-IN')}`,
+        'success'
+      );
+    } catch (err) {
+      this.app.showToast(err.message, 'error');
     }
   }
 }

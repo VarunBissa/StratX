@@ -60,6 +60,11 @@ class AngelOneService extends EventEmitter {
     this.spotCache = new Map();
     this.restQuoteCache = new Map(); // token -> { data, ts }
     this.chainRestSeedTs = new Map(); // chainKey -> last REST seed timestamp
+    this.marginCache = new Map();
+    this.chargesCache = new Map();
+    this.oiCache = new Map();
+    this.pcrCache = new Map();
+    this.candleCache = new Map();
     this.prevCloseMap = new Map(); // token -> official previous day's close price
     this.baselineOiMap = new Map();
 
@@ -787,6 +792,182 @@ class AngelOneService extends EventEmitter {
     this.lastGoodChainCache.set(cacheKey, result);
     if (!requestedExpiry) this.lastGoodChainCache.set(`${upperSym}|NEAREST`, result);
     return result;
+  }
+
+  async resolveLegTokens(symbol, expiry, legs = []) {
+    const contracts = await this.ensureScripMaster();
+    const upperSym = String(symbol || 'NIFTY').toUpperCase();
+    const underlying = DEFAULT_UNDERLYINGS.find(u => u.symbol === upperSym) || DEFAULT_UNDERLYINGS[0];
+    const cleanExp = String(expiry || '').replace(/-/g, '').toUpperCase();
+    const symContracts = (contracts || []).filter(c => c.name === upperSym);
+
+    return legs.map(leg => {
+      const strikeNum = Number(leg.strike);
+      const optType = String(leg.optionType || 'CE').toUpperCase();
+      const legExp = String(leg.expiry || cleanExp).replace(/-/g, '').toUpperCase();
+      const match = symContracts.find(c =>
+        Number(c.strike) === strikeNum &&
+        c.optType === optType &&
+        (!legExp || String(c.expiry || '').toUpperCase() === legExp)
+      ) || symContracts.find(c => Number(c.strike) === strikeNum && c.optType === optType);
+
+      return {
+        exchange: underlying.optExchange,
+        token: match?.token ? String(match.token) : null,
+        qty: (Math.max(1, parseInt(leg.lots) || 1)) * (Number(leg.lotSize) || underlying.lotSize),
+        price: Number(leg.price) || 0,
+        productType: 'CARRYFORWARD',
+        tradeType: String(leg.action || 'BUY').toUpperCase(),
+        orderType: 'LIMIT'
+      };
+    });
+  }
+
+  // Read-only Margin Estimation via Angel One margin/v1/batch
+  async fetchMarginEstimate(positions) {
+    if (!this.isAuthenticated || !Array.isArray(positions) || positions.length === 0) return null;
+    if (positions.some(p => !p.token)) return null;
+
+    const cacheKey = JSON.stringify(positions);
+    const cached = this.marginCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < 60000) return cached.data;
+
+    return this.scheduleQuoteCall(async () => {
+      try {
+        const res = await axios.post(
+          `${this.baseUrl}/rest/secure/angelbroking/margin/v1/batch`,
+          { positions },
+          { headers: this.getAuthHeaders(), timeout: 8000 }
+        );
+        if (res.data?.status && res.data?.data) {
+          const d = res.data.data;
+          const total = Math.round(Number(d.totalMarginRequired) || 0);
+          const span = Math.round(Number(d.marginComponents?.spanMargin) || total * 0.72);
+          const exposure = Math.round(Number(d.marginComponents?.exposureMargin) || Math.max(0, total - span));
+          const out = { totalMarginRequired: total, spanMargin: span, exposureMargin: exposure, source: 'Angel One Margin API' };
+          this.marginCache.set(cacheKey, { ts: Date.now(), data: out });
+          return out;
+        }
+      } catch (err) {
+        console.warn('[AngelOne] Margin estimate error:', err.response?.data?.message || err.message);
+      }
+      return null;
+    });
+  }
+
+  // Read-only Charges Estimation via Angel One brokerage/v1/estimateCharges
+  async fetchChargesEstimate(orders) {
+    if (!this.isAuthenticated || !Array.isArray(orders) || orders.length === 0) return null;
+    if (orders.some(o => !o.symbol_name)) return null;
+
+    const cacheKey = JSON.stringify(orders);
+    const cached = this.chargesCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < 60000) return cached.data;
+
+    return this.scheduleQuoteCall(async () => {
+      try {
+        const res = await axios.post(
+          `${this.baseUrl}/rest/secure/angelbroking/brokerage/v1/estimateCharges`,
+          { orders },
+          { headers: this.getAuthHeaders(), timeout: 8000 }
+        );
+        if (res.data?.status && res.data?.data?.summary) {
+          const s = res.data.data.summary;
+          const out = {
+            totalCharges: Math.round(Number(s.total_charges) || 0),
+            brokerage: Math.round(Number(s.trade_value ? 20 * orders.length : 0)),
+            source: 'Angel One Charges API'
+          };
+          this.chargesCache.set(cacheKey, { ts: Date.now(), data: out });
+          return out;
+        }
+      } catch (err) {
+        console.warn('[AngelOne] Charges estimate error:', err.response?.data?.message || err.message);
+      }
+      return null;
+    });
+  }
+
+  // Read-only OI Buildup & PCR endpoints
+  async fetchOIBuildup(symbol, expiryFormatted = '') {
+    if (!this.isAuthenticated) return [];
+    const cacheKey = `${symbol}|${expiryFormatted}`;
+    const cached = this.oiCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < 60000) return cached.data;
+
+    return this.scheduleGreekCall(async () => {
+      try {
+        const res = await axios.post(
+          `${this.baseUrl}/rest/secure/angelbroking/marketData/v1/OIBuildup`,
+          { expirytype: 'NEAR', datatype: 'Long Built Up' },
+          { headers: this.getAuthHeaders(), timeout: 8000 }
+        );
+        if (res.data?.status && Array.isArray(res.data?.data)) {
+          this.oiCache.set(cacheKey, { ts: Date.now(), data: res.data.data });
+          return res.data.data;
+        }
+      } catch (err) {
+        console.warn('[AngelOne] OIBuildup error:', err.response?.data?.message || err.message);
+      }
+      return cached?.data || [];
+    });
+  }
+
+  async fetchPutCallRatio(symbol) {
+    if (!this.isAuthenticated) return [];
+    const cached = this.pcrCache.get(symbol);
+    if (cached && (Date.now() - cached.ts) < 30000) return cached.data;
+
+    return this.scheduleGreekCall(async () => {
+      try {
+        const res = await axios.get(
+          `${this.baseUrl}/rest/secure/angelbroking/marketData/v1/putCallRatio`,
+          { headers: this.getAuthHeaders(), timeout: 8000 }
+        );
+        if (res.data?.status && Array.isArray(res.data?.data)) {
+          this.pcrCache.set(symbol, { ts: Date.now(), data: res.data.data });
+          return res.data.data;
+        }
+      } catch (err) {
+        console.warn('[AngelOne] PutCallRatio error:', err.response?.data?.message || err.message);
+      }
+      return cached?.data || [];
+    });
+  }
+
+  // Read-only Historical Candle Data (getCandleData)
+  async fetchHistoricalCandles(exchange, symbolToken, interval, fromDate, toDate) {
+    if (!this.isAuthenticated) await this.login();
+    if (!this.isAuthenticated) return null;
+
+    const cacheKey = `candle|${exchange}|${symbolToken}|${interval}|${fromDate}|${toDate}`;
+    const cached = this.candleCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < 300000) return cached.data;
+
+    return this.scheduleQuoteCall(async () => {
+      try {
+        const res = await axios.post(
+          `${this.baseUrl}/rest/secure/angelbroking/historical/v1/getCandleData`,
+          { exchange, symboltoken: String(symbolToken), interval, fromdate: fromDate, todate: toDate },
+          { headers: this.getAuthHeaders(), timeout: 10000 }
+        );
+        if (res.data?.status && Array.isArray(res.data?.data)) {
+          const candles = res.data.data.map(c => ({
+            date: String(c[0] || '').split('T')[0],
+            open: Number(c[1]),
+            high: Number(c[2]),
+            low: Number(c[3]),
+            close: Number(c[4]),
+            volume: Number(c[5]) || 0
+          }));
+          this.candleCache.set(cacheKey, { ts: Date.now(), data: candles });
+          return candles;
+        }
+      } catch (err) {
+        console.warn('[AngelOne] HistoricalCandles error:', err.response?.data?.message || err.message);
+      }
+      return null;
+    });
   }
 }
 

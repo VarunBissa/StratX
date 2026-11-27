@@ -12,7 +12,10 @@ const {
 const geminiService = require('./backend/geminiService');
 const paperTradeService = require('./backend/paperTradeService');
 const backtestService = require('./backend/backtestService');
+const emailService = require('./backend/emailService');
+const AlertService = require('./backend/alertService');
 const { authService, requireAuth, requireAdmin } = require('./backend/authService');
+const alertService = new AlertService(emailService);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -189,6 +192,19 @@ app.get('/api/market-stream', requireAuth, async (req, res) => {
       const data = await AngelOneService.getLiveOptionChain(symbol, expiry, preferWsOnly);
       if (!closed) {
         res.write(`data: ${JSON.stringify(data)}\n\n`);
+        const atmRow = data.chain?.find(r => r.strike === data.atmStrike);
+        const atmIv = atmRow ? ((Number(atmRow.ce?.iv) + Number(atmRow.pe?.iv)) / 2 || 14.5) : 14.5;
+        const triggered = alertService.checkAlerts(req.user.id, {
+          symbol: data.symbol,
+          spotPrice: data.spotPrice,
+          positions: paperTradeService.getPositions(req.user.id),
+          pcr: data.pcr,
+          atmIv,
+          userEmail: req.user.email
+        });
+        if (triggered.length > 0) {
+          res.write(`event: alert\ndata: ${JSON.stringify(triggered)}\n\n`);
+        }
       }
     } catch (e) { /* ignore transient */ }
   };
@@ -208,6 +224,76 @@ app.get('/api/market-stream', requireAuth, async (req, res) => {
     AngelOneService.off('marketTick', onTick);
     AngelOneService.releaseChain(chainKey);
   });
+});
+
+app.get('/api/oi-buildup', requireAuth, async (req, res) => {
+  try {
+    const symbol = (req.query.symbol || 'NIFTY').toUpperCase();
+    const expiry = req.query.expiry || '';
+    const data = await AngelOneService.fetchOIBuildup(symbol, expiry);
+    res.json({ data });
+  } catch (err) {
+    res.json({ data: [] });
+  }
+});
+
+app.get('/api/pcr', requireAuth, async (req, res) => {
+  try {
+    const symbol = (req.query.symbol || 'NIFTY').toUpperCase();
+    const data = await AngelOneService.fetchPutCallRatio(symbol);
+    res.json({ data });
+  } catch (err) {
+    res.json({ data: [] });
+  }
+});
+
+app.post('/api/margin-estimate', requireAuth, async (req, res) => {
+  try {
+    const { legs = [], symbol = 'NIFTY', expiry = '', spotPrice = 24350, lotSize = 75 } = req.body || {};
+    if (!Array.isArray(legs) || legs.length === 0) {
+      return res.json({ totalMarginRequired: 0, spanMargin: 0, exposureMargin: 0, source: 'Local' });
+    }
+    const resolved = await AngelOneService.resolveLegTokens(symbol, expiry, legs.map(l => ({ ...l, lotSize })));
+    const apiMargin = await AngelOneService.fetchMarginEstimate(resolved);
+    if (apiMargin) return res.json(apiMargin);
+
+    const total = paperTradeService.calculateBasketMargin(legs, lotSize, spotPrice);
+    const span = Math.round(total * 0.72);
+    const exposure = Math.max(0, total - span);
+    res.json({ totalMarginRequired: total, spanMargin: span, exposureMargin: exposure, source: 'Simulated SPAN+Exp' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/charges-estimate', requireAuth, (req, res) => {
+  try {
+    const { legs = [], lotSize = 75 } = req.body || {};
+    let brokerage = 0, stt = 0, txnCharges = 0, sebiCharges = 0, stampDuty = 0, gst = 0, totalCharges = 0;
+    for (const leg of legs) {
+      const qty = (Math.max(1, parseInt(leg.lots) || 1)) * (Number(leg.lotSize) || lotSize);
+      const c = paperTradeService.estimateCharges(leg.action, leg.optionType, qty, leg.price, leg.price);
+      brokerage += c.brokerage;
+      stt += c.stt;
+      txnCharges += c.txnCharges;
+      sebiCharges += c.sebiCharges;
+      stampDuty += c.stampDuty;
+      gst += c.gst;
+      totalCharges += c.totalCharges;
+    }
+    res.json({
+      brokerage: Math.round(brokerage),
+      stt: parseFloat(stt.toFixed(2)),
+      txnCharges: parseFloat(txnCharges.toFixed(2)),
+      sebiCharges: parseFloat(sebiCharges.toFixed(2)),
+      stampDuty: parseFloat(stampDuty.toFixed(2)),
+      gst: parseFloat(gst.toFixed(2)),
+      totalCharges: Math.round(totalCharges),
+      source: 'Paper F&O Charges Model'
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 // -------------------------------------------------------------
@@ -264,8 +350,28 @@ app.get('/api/paper/positions', requireAuth, (req, res) => {
 app.post('/api/paper/positions/ltp', requireAuth, (req, res) => {
   try {
     const { priceMap } = req.body;
-    const positions = paperTradeService.updatePositionsLtp(req.user.id, priceMap || {});
-    res.json({ positions, status: paperTradeService.getStatus(req.user.id) });
+    paperTradeService.updatePositionsLtp(req.user.id, priceMap || {});
+    const autoExited = paperTradeService.checkAndAutoExit(req.user.id);
+    const positions = paperTradeService.getPositions(req.user.id);
+    res.json({ positions, status: paperTradeService.getStatus(req.user.id), autoExited });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/paper/positions/:id/risk-config', requireAuth, (req, res) => {
+  try {
+    const result = paperTradeService.setPositionRiskConfig(req.user.id, req.params.id, req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/paper/positions/:id/roll', requireAuth, (req, res) => {
+  try {
+    const result = paperTradeService.rollPosition(req.user.id, req.params.id, req.body || {});
+    res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -363,13 +469,43 @@ app.post('/api/baskets/:id/execute', requireAuth, (req, res) => {
 // -------------------------------------------------------------
 // Strategy Backtest Endpoints (Per-User History)
 // -------------------------------------------------------------
-app.post('/api/backtest/run', requireAuth, (req, res) => {
+app.post('/api/backtest/run', requireAuth, async (req, res) => {
   try {
-    const result = backtestService.runBacktest({ ...(req.body || {}), userId: req.user.id });
+    const result = await backtestService.runBacktest({ ...(req.body || {}), userId: req.user.id });
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
+});
+
+app.get('/api/historical-candles', requireAuth, async (req, res) => {
+  try {
+    const symbol = (req.query.symbol || 'NIFTY').toUpperCase();
+    const u = DEFAULT_UNDERLYINGS.find(item => item.symbol === symbol) || DEFAULT_UNDERLYINGS[0];
+    const to = req.query.to || new Date().toISOString().split('T')[0];
+    const from = req.query.from || new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const candles = await AngelOneService.fetchHistoricalCandles(u.exchange, u.spotToken, 'ONE_DAY', `${from} 09:15`, `${to} 15:30`);
+    res.json({ symbol, candles: candles || [] });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/alerts', requireAuth, (req, res) => {
+  res.json({ alerts: alertService.getAlerts(req.user.id) });
+});
+
+app.post('/api/alerts', requireAuth, (req, res) => {
+  try {
+    const alert = alertService.createAlert(req.user.id, req.body || {});
+    res.json({ alert });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/alerts/:id', requireAuth, (req, res) => {
+  res.json(alertService.deleteAlert(req.user.id, req.params.id));
 });
 
 app.get('/api/backtest/history', requireAuth, (req, res) => {
