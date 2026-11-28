@@ -188,5 +188,18 @@ class BacktestEngine {
     ctx.fillText(`₹${Math.round(maxVal).toLocaleString('en-IN')}`, padL - 6, padT + 8);
     ctx.fillText('₹0', padL - 6, zeroY + 3);
     ctx.fillText(`₹${Math.round(minVal).toLocaleString('en-IN')}`, padL - 6, h - padB);
+
+    // X-axis Date labels
+    ctx.textAlign = 'center';
+    ctx.font = '10px JetBrains Mono, monospace';
+    const xCount = Math.min(curve.length, w < 460 ? 3 : 5);
+    for (let k = 0; k < xCount; k++) {
+      const idx = xCount === 1 ? 0 : Math.round((k / (xCount - 1)) * (curve.length - 1));
+      const x = Math.max(padL + 24, Math.min(w - padR - 24, toX(idx)));
+      const d = String(curve[idx].date || '');
+      const segs = d.split('-');
+      const lbl = segs.length === 3 ? `${segs[2]}/${segs[1]}/${segs[0].slice(2)}` : d;
+      ctx.fillText(lbl, x, h - 6);
+    }
   }
 }

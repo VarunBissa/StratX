@@ -16,6 +16,7 @@ class PaperTradingManager {
       unrealizedPnl: 0
     };
     this.positions = [];
+    this.positionChart = typeof PositionChartManager !== 'undefined' ? new PositionChartManager(app) : null;
     this.initEvents();
     this.refreshAll();
   }
@@ -124,13 +125,17 @@ class PaperTradingManager {
     if (!tbody) return;
 
     if (this.positions.length === 0) {
-      tbody.innerHTML = '<tr class="empty-row"><td colspan="12">No open paper positions. Click "Execute Paper Trade" on a basket or trade from the Option Chain.</td></tr>';
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="11">No open paper positions. Click "Execute Paper Trade" on a basket or trade from the Option Chain.</td></tr>';
       return;
     }
 
     tbody.innerHTML = this.positions.map(pos => {
       const pnlClass = pos.unrealizedPnl >= 0 ? 'text-success' : 'text-danger';
       const actionClass = pos.action === 'BUY' ? 'badge-buy' : 'badge-sell';
+      const hasRisk = (pos.slPercent > 0) || (pos.targetPercent > 0) || (pos.trailPercent > 0);
+      const riskTip = hasRisk
+        ? `Active: ${pos.slPercent ? `SL ${pos.slPercent}%` : ''} ${pos.targetPercent ? `Tgt ${pos.targetPercent}%` : ''} ${pos.trailPercent ? `Trl ${pos.trailPercent}%` : ''}`.trim()
+        : 'Set Target, SL & Trailing SL on Option Chart';
       return `
         <tr>
           <td><span class="paper-pill">PAPER</span></td>
@@ -144,15 +149,8 @@ class PaperTradingManager {
           <td>₹${pos.ltp}</td>
           <td class="${pnlClass}"><strong>${pos.unrealizedPnl >= 0 ? '+' : ''}₹${pos.unrealizedPnl.toLocaleString('en-IN')}</strong></td>
           <td>
-            <div class="risk-inline-group">
-              <input type="number" class="risk-mini-input" id="sl_${pos.id}" placeholder="SL" value="${pos.slPercent ?? ''}" min="1" title="Auto Stop-Loss %">
-              <input type="number" class="risk-mini-input" id="tgt_${pos.id}" placeholder="Tgt" value="${pos.targetPercent ?? ''}" min="1" title="Auto Target %">
-              <input type="number" class="risk-mini-input" id="trl_${pos.id}" placeholder="Trl" value="${pos.trailPercent ?? ''}" min="1" title="Trailing SL %">
-              <button class="btn-sm" onclick="window.app.paperTrading.saveRiskRules('${pos.id}')" title="Save Auto SL/Target/Trail">Set</button>
-            </div>
-          </td>
-          <td>
             <div style="display:flex; gap:4px;">
+              <button class="btn-sm ${hasRisk ? 'btn-primary' : 'btn-secondary-outline'}" onclick="window.app.paperTrading.openChartModal('${pos.id}')" title="${riskTip}">${hasRisk ? 'Chart ✓' : 'Chart'}</button>
               <button class="btn-sm btn-secondary-outline" onclick="window.app.paperTrading.openRollModal('${pos.id}')">Roll</button>
               <button class="btn-sm btn-danger-outline" onclick="window.app.paperTrading.squareOff('${pos.id}')">Square Off</button>
             </div>
@@ -403,6 +401,11 @@ class PaperTradingManager {
     } catch (err) {
       this.app.showToast(err.message, 'error');
     }
+  }
+
+  openChartModal(positionId) {
+    const pos = this.positions.find(p => p.id === positionId);
+    if (pos && this.positionChart) this.positionChart.open(pos);
   }
 
   openRollModal(positionId) {

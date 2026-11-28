@@ -491,6 +491,78 @@ app.get('/api/historical-candles', requireAuth, async (req, res) => {
   }
 });
 
+app.get('/api/index-candles', requireAuth, async (req, res) => {
+  try {
+    const symbol = (req.query.symbol || 'NIFTY').toUpperCase();
+    const interval = req.query.interval || 'FIVE_MINUTE';
+    const u = DEFAULT_UNDERLYINGS.find(item => item.symbol === symbol) || DEFAULT_UNDERLYINGS[0];
+    const toDate = new Date();
+    const daysBack = interval === 'ONE_HOUR' ? 15 : 4;
+    const fromDate = new Date(toDate.getTime() - daysBack * 24 * 60 * 60 * 1000);
+    const fmt = (d, tm) => `${d.toISOString().split('T')[0]} ${tm}`;
+    const candles = await AngelOneService.fetchHistoricalCandles(u.exchange, u.spotToken, interval, fmt(fromDate, '09:15'), fmt(toDate, '15:30'));
+    if (Array.isArray(candles) && candles.length >= 2) {
+      return res.json({ source: `Angel One ${symbol} Candles`, candles: candles.slice(-200) });
+    }
+    res.json({ source: `${symbol} Cached Candles`, candles: [] });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/option-candles', requireAuth, async (req, res) => {
+  try {
+    const symbol = (req.query.symbol || 'NIFTY').toUpperCase();
+    const expiry = req.query.expiry || '';
+    const strike = Number(req.query.strike);
+    const optionType = (req.query.optionType || 'CE').toUpperCase();
+    const interval = req.query.interval || 'FIVE_MINUTE';
+    const anchorPrice = Math.max(1, Number(req.query.ltp) || 100);
+
+    const resolved = await AngelOneService.resolveLegTokens(symbol, expiry, [
+      { strike, optionType, lots: 1, price: anchorPrice, action: 'BUY' }
+    ]);
+    const item = resolved[0];
+    let candles = null;
+    if (item && item.token) {
+      const toDate = new Date();
+      const fromDate = new Date(toDate.getTime() - 4 * 24 * 60 * 60 * 1000);
+      const fmt = (d, tm) => `${d.toISOString().split('T')[0]} ${tm}`;
+      candles = await AngelOneService.fetchHistoricalCandles(item.exchange, item.token, interval, fmt(fromDate, '09:15'), fmt(toDate, '15:30'));
+    }
+
+    if (Array.isArray(candles) && candles.length >= 2) {
+      return res.json({ source: 'Angel One Intraday Candles', candles: candles.slice(-200) });
+    }
+
+    // Fallback synthetic intraday candles anchored to current LTP
+    const synth = [];
+    let p = anchorPrice * 0.94;
+    const now = Date.now();
+    for (let i = 40; i >= 1; i--) {
+      const open = p;
+      const delta = (Math.sin(i * 0.6) * 0.015 + (anchorPrice - p) / anchorPrice * 0.15) * anchorPrice;
+      const close = Math.max(0.5, i === 1 ? anchorPrice : open + delta);
+      const high = Math.max(open, close) * 1.015;
+      const low = Math.max(0.5, Math.min(open, close) * 0.985);
+      const t = new Date(now - i * 5 * 60000);
+      synth.push({
+        ts: t.toISOString(),
+        date: t.toISOString().split('T')[0],
+        open: parseFloat(open.toFixed(2)),
+        high: parseFloat(high.toFixed(2)),
+        low: parseFloat(low.toFixed(2)),
+        close: parseFloat(close.toFixed(2)),
+        volume: 1000
+      });
+      p = close;
+    }
+    res.json({ source: 'Simulated Intraday Candles', candles: synth });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.get('/api/alerts', requireAuth, (req, res) => {
   res.json({ alerts: alertService.getAlerts(req.user.id) });
 });

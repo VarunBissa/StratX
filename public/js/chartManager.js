@@ -73,9 +73,9 @@ class PayoffChartManager {
       return;
     }
 
-    const padLeft = 60;
-    const padRight = 30;
-    const padTop = 20;
+    const padLeft = w < 460 ? 68 : 64;
+    const padRight = 24;
+    const padTop = 22;
     const padBottom = 35;
     const plotW = w - padLeft - padRight;
     const plotH = h - padTop - padBottom;
@@ -143,7 +143,12 @@ class PayoffChartManager {
       ctx.stroke();
 
       ctx.textAlign = 'right';
-      ctx.fillText((val >= 0 ? '+' : '') + '₹' + val.toLocaleString('en-IN'), padLeft - 8, yPos + 3);
+      const signPrefix = val > 0 ? '+' : (val < 0 ? '-' : '');
+      const absVal = Math.abs(val);
+      const yLbl = (w < 460 && absVal >= 100000)
+        ? `${signPrefix}₹${(absVal / 100000).toFixed(1)}L`
+        : `${signPrefix}₹${absVal.toLocaleString('en-IN')}`;
+      ctx.fillText(yLbl, padLeft - 8, yPos + 3);
     }
 
     // Zero PnL Reference Line (Strong)
@@ -154,9 +159,10 @@ class PayoffChartManager {
     ctx.lineTo(w - padRight, zeroY);
     ctx.stroke();
 
-    // Vertical X Grid (6 steps)
-    const xStep = (maxX - minX) / 6;
-    for (let i = 0; i <= 6; i++) {
+    // Vertical X Grid (fewer steps on narrow mobile screens to avoid label crowding)
+    const xSteps = w < 460 ? 4 : 6;
+    const xStep = (maxX - minX) / xSteps;
+    for (let i = 0; i <= xSteps; i++) {
       const val = Math.round(minX + i * xStep);
       const xPos = mapX(val);
       ctx.beginPath();
@@ -219,20 +225,39 @@ class PayoffChartManager {
       ctx.restore();
     }
 
-    // 6. Draw Breakeven Point Markers
-    this.breakevens.forEach(be => {
-      if (be >= minX && be <= maxX) {
-        const beX = mapX(be);
-        ctx.fillStyle = '#f0883e';
-        ctx.beginPath();
-        ctx.arc(beX, zeroY, 4, 0, Math.PI * 2);
-        ctx.fill();
+    // 6. Draw Breakeven Point Markers (collision-aware on narrow screens)
+    const visibleBes = this.breakevens
+      .filter(be => be >= minX && be <= maxX)
+      .sort((a, b) => a - b);
 
-        ctx.fillStyle = '#f0883e';
-        ctx.font = 'bold 9px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`BE ${be}`, beX, zeroY - 8);
+    visibleBes.forEach((be, idx) => {
+      const beX = mapX(be);
+      ctx.fillStyle = '#f0883e';
+      ctx.beginPath();
+      ctx.arc(beX, zeroY, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#f0883e';
+      ctx.font = 'bold 9px "JetBrains Mono", monospace';
+
+      let align = 'center';
+      let labelX = beX;
+      let labelY = zeroY - 8;
+
+      if (visibleBes.length >= 2) {
+        const prevX = idx > 0 ? mapX(visibleBes[idx - 1]) : -Infinity;
+        const nextX = idx < visibleBes.length - 1 ? mapX(visibleBes[idx + 1]) : Infinity;
+        if ((nextX - beX) < 76) {
+          align = 'right';
+          labelX = beX - 6;
+        } else if ((beX - prevX) < 76) {
+          align = 'left';
+          labelX = beX + 6;
+        }
       }
+
+      ctx.textAlign = align;
+      ctx.fillText(`BE ${be}`, labelX, labelY);
     });
 
     // 7. Interactive Mouse Crosshair & Tooltip

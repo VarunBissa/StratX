@@ -1,5 +1,10 @@
 const axios = require('axios');
+const dns = require('dns');
 const EventEmitter = require('events');
+
+if (typeof dns.setDefaultResultOrder === 'function') {
+  dns.setDefaultResultOrder('ipv4first');
+}
 const fs = require('fs');
 const path = require('path');
 const speakeasy = require('speakeasy');
@@ -7,6 +12,7 @@ const { SmartAPI, WebSocketV2 } = require('smartapi-javascript');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const SCRIP_CACHE_FILE = path.join(DATA_DIR, 'scrip-master-filtered.json');
+const CHAIN_CACHE_FILE = path.join(DATA_DIR, 'chain-cache.json');
 
 const EXCHANGES = {
   NSE: 1,
@@ -67,6 +73,10 @@ class AngelOneService extends EventEmitter {
     this.candleCache = new Map();
     this.prevCloseMap = new Map(); // token -> official previous day's close price
     this.baselineOiMap = new Map();
+    this.underlyingsInFlight = null;
+    this.chainInFlight = new Map();
+    this._saveChainTimer = null;
+    this.loadDiskChainCache();
 
     // WebSocketV2 real-time streamer (multi-user reference-counted union)
     this.wsClient = null;
@@ -76,6 +86,37 @@ class AngelOneService extends EventEmitter {
     this.subscribedSpotMap = new Map(); // exchCode -> Set<token>
     this.subscribedOptMap = new Map();  // exchCode -> Set<token>
     this.tickEmitTimer = null;
+  }
+
+  loadDiskChainCache() {
+    try {
+      if (!fs.existsSync(CHAIN_CACHE_FILE)) return;
+      const raw = JSON.parse(fs.readFileSync(CHAIN_CACHE_FILE, 'utf8'));
+      if (raw && typeof raw === 'object') {
+        Object.entries(raw).forEach(([k, v]) => {
+          if (v && Array.isArray(v.chain)) {
+            this.lastGoodChainCache.set(k, v);
+          }
+        });
+      }
+    } catch (e) { /* ignore corrupt cache */ }
+  }
+
+  scheduleSaveDiskChainCache() {
+    clearTimeout(this._saveChainTimer);
+    this._saveChainTimer = setTimeout(() => {
+      try {
+        if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+        const obj = {};
+        let count = 0;
+        for (const [k, v] of this.lastGoodChainCache.entries()) {
+          if (count >= 20) break;
+          obj[k] = v;
+          count++;
+        }
+        fs.writeFileSync(CHAIN_CACHE_FILE, JSON.stringify(obj), 'utf8');
+      } catch (e) { /* ignore */ }
+    }, 2000);
   }
 
   isConfigured() {
@@ -123,8 +164,12 @@ class AngelOneService extends EventEmitter {
         this.feedToken = response.data.feedToken;
         this.isAuthenticated = true;
         console.log('[AngelOne] Authentication successful!');
-        this.ensureScripMaster().catch(() => {});
         this.initWebSocket().catch(() => {});
+        // Pre-warm Scrip Master, Underlyings, and default NIFTY chain in background
+        this.ensureScripMaster()
+          .then(() => this.getLiveUnderlyings())
+          .then(() => this.getLiveOptionChain('NIFTY'))
+          .catch(() => {});
         return { success: true, data: response.data };
       } else {
         this.isAuthenticated = false;
@@ -391,14 +436,17 @@ class AngelOneService extends EventEmitter {
           return [];
         } catch (err) {
           const status = err.response?.status;
+          const isDnsOrNet = err.code === 'ENOTFOUND' || err.code === 'EAI_AGAIN' || err.code === 'ECONNRESET' || err.code === 'ETIMEDOUT';
           if (status === 401) {
             await this.login();
           }
           if (attempt === 0) {
-            const backoffMs = (status === 403 || status === 429) ? 1100 : 500;
+            const backoffMs = (status === 403 || status === 429 || isDnsOrNet) ? 1100 : 500;
             await new Promise(r => setTimeout(r, backoffMs));
-          } else {
+          } else if (!isDnsOrNet) {
             console.warn(`[AngelOne] Quote batch failed (${status || 'ERR'}):`, err.response?.data?.message || err.message);
+          } else {
+            console.warn(`[AngelOne] Network/DNS unreachable (${err.code}); using cached/WS data.`);
           }
         }
       }
@@ -497,52 +545,62 @@ class AngelOneService extends EventEmitter {
   }
 
   async getLiveUnderlyings() {
-    if (this.underlyingsCache && (Date.now() - this.underlyingsCache.ts) < 3000) {
+    if (this.underlyingsCache && (Date.now() - this.underlyingsCache.ts) < 5000) {
       return this.underlyingsCache.data;
     }
-    if (!this.isAuthenticated) await this.login();
-    if (!this.isAuthenticated) {
-      return DEFAULT_UNDERLYINGS.map(u => ({ ...u, changePct: 0, dataSource: 'Simulated' }));
+    if (this.underlyingsInFlight) {
+      return this.underlyingsInFlight;
     }
+    this.underlyingsInFlight = (async () => {
+      try {
+        if (!this.isAuthenticated) await this.login();
+        if (!this.isAuthenticated) {
+          return DEFAULT_UNDERLYINGS.map(u => ({ ...u, changePct: 0, dataSource: 'Simulated' }));
+        }
 
-    const nseTokens = DEFAULT_UNDERLYINGS.filter(u => u.exchange === 'NSE').map(u => u.spotToken);
-    const bseTokens = DEFAULT_UNDERLYINGS.filter(u => u.exchange === 'BSE').map(u => u.spotToken);
+        const nseTokens = DEFAULT_UNDERLYINGS.filter(u => u.exchange === 'NSE').map(u => u.spotToken);
+        const bseTokens = DEFAULT_UNDERLYINGS.filter(u => u.exchange === 'BSE').map(u => u.spotToken);
 
-    const allWsFresh = DEFAULT_UNDERLYINGS.every(u => {
-      const t = this.liveTickMap.get(String(u.spotToken));
-      return t && t.ltp > 0 && (Date.now() - t.ts) < 15000;
-    });
-    const fetched = allWsFresh ? [] : await this.fetchQuotesBatch({ NSE: nseTokens, BSE: bseTokens });
-    const byToken = new Map();
-    fetched.forEach(q => {
-      if (q.symbolToken) byToken.set(String(q.symbolToken), q);
-    });
+        const allWsFresh = DEFAULT_UNDERLYINGS.every(u => {
+          const t = this.liveTickMap.get(String(u.spotToken));
+          return t && t.ltp > 0 && (Date.now() - t.ts) < 15000;
+        });
+        const fetched = allWsFresh ? [] : await this.fetchQuotesBatch({ NSE: nseTokens, BSE: bseTokens });
+        const byToken = new Map();
+        fetched.forEach(q => {
+          if (q.symbolToken) byToken.set(String(q.symbolToken), q);
+        });
 
-    const result = DEFAULT_UNDERLYINGS.map(u => {
-      const wsTick = this.liveTickMap.get(String(u.spotToken));
-      const q = byToken.get(String(u.spotToken));
-      if (wsTick && wsTick.ltp > 0) {
-        this.spotCache.set(u.symbol, { ts: Date.now(), ltp: wsTick.ltp, changePct: wsTick.changePct });
-        return { ...u, spot: wsTick.ltp, changePct: wsTick.changePct, dataSource: 'Angel One Live' };
+        const result = DEFAULT_UNDERLYINGS.map(u => {
+          const wsTick = this.liveTickMap.get(String(u.spotToken));
+          const q = byToken.get(String(u.spotToken));
+          if (wsTick && wsTick.ltp > 0) {
+            this.spotCache.set(u.symbol, { ts: Date.now(), ltp: wsTick.ltp, changePct: wsTick.changePct });
+            return { ...u, spot: wsTick.ltp, changePct: wsTick.changePct, dataSource: 'Angel One Live' };
+          }
+          if (q && Number(q.ltp) > 0) {
+            const ltp = Number(q.ltp);
+            const close = Number(q.close) || ltp;
+            if (Number(q.close) > 0) this.prevCloseMap.set(String(u.spotToken), Number(q.close));
+            const changePct = close > 0 ? parseFloat((((ltp - close) / close) * 100).toFixed(2)) : (Number(q.percentChange) || 0);
+            this.spotCache.set(u.symbol, { ts: Date.now(), ltp, changePct });
+            return { ...u, spot: ltp, changePct, dataSource: 'Angel One Live' };
+          }
+          const cached = this.spotCache.get(u.symbol);
+          return {
+            ...u,
+            spot: cached?.ltp || u.spot,
+            changePct: cached?.changePct || 0,
+            dataSource: cached ? 'Angel One Cached' : 'Simulated'
+          };
+        });
+        this.underlyingsCache = { ts: Date.now(), data: result };
+        return result;
+      } finally {
+        this.underlyingsInFlight = null;
       }
-      if (q && Number(q.ltp) > 0) {
-        const ltp = Number(q.ltp);
-        const close = Number(q.close) || ltp;
-        if (Number(q.close) > 0) this.prevCloseMap.set(String(u.spotToken), Number(q.close));
-        const changePct = close > 0 ? parseFloat((((ltp - close) / close) * 100).toFixed(2)) : (Number(q.percentChange) || 0);
-        this.spotCache.set(u.symbol, { ts: Date.now(), ltp, changePct });
-        return { ...u, spot: ltp, changePct, dataSource: 'Angel One Live' };
-      }
-      const cached = this.spotCache.get(u.symbol);
-      return {
-        ...u,
-        spot: cached?.ltp || u.spot,
-        changePct: cached?.changePct || 0,
-        dataSource: cached ? 'Angel One Cached' : 'Simulated'
-      };
-    });
-    this.underlyingsCache = { ts: Date.now(), data: result };
-    return result;
+    })();
+    return this.underlyingsInFlight;
   }
 
   parseScripExpiry(expStr) {
@@ -565,9 +623,32 @@ class AngelOneService extends EventEmitter {
 
     if (!preferWsOnly) {
       const cached = this.chainCache.get(cacheKey);
-      if (cached && (Date.now() - cached.ts) < 10000) {
+      if (cached && (Date.now() - cached.ts) < 15000) {
         return cached.data;
       }
+      // Stale-while-revalidate: return last good chain immediately (<5ms) & refresh in background
+      const stale = this.lastGoodChainCache.get(cacheKey);
+      if (stale) {
+        this._refreshChainInBackground(upperSym, requestedExpiry, cacheKey);
+        return stale;
+      }
+    }
+
+    return this._buildLiveOptionChain(upperSym, requestedExpiry, cacheKey, preferWsOnly);
+  }
+
+  _refreshChainInBackground(upperSym, requestedExpiry, cacheKey) {
+    if (this.chainInFlight.has(cacheKey)) return;
+    const p = this._buildLiveOptionChain(upperSym, requestedExpiry, cacheKey, false)
+      .then(() => { this.emit('marketTick'); })
+      .catch(() => {})
+      .finally(() => { this.chainInFlight.delete(cacheKey); });
+    this.chainInFlight.set(cacheKey, p);
+  }
+
+  async _buildLiveOptionChain(upperSym, requestedExpiry, cacheKey, preferWsOnly) {
+    if (!preferWsOnly && this.chainInFlight.has(cacheKey)) {
+      return this.chainInFlight.get(cacheKey);
     }
 
     if (!this.isAuthenticated) await this.login();
@@ -577,16 +658,25 @@ class AngelOneService extends EventEmitter {
       return generateSimulatedOptionChain(upperSym, requestedExpiry);
     }
 
+    // If getLiveUnderlyings is already fetching spot prices, wait for it once so we reuse spotCache
+    if (this.underlyingsInFlight) {
+      await this.underlyingsInFlight.catch(() => {});
+    }
+
     const underlying = DEFAULT_UNDERLYINGS.find(u => u.symbol === upperSym) || DEFAULT_UNDERLYINGS[0];
 
-    // Prefer live WebSocketV2 spot tick if fresh, else REST quote
+    // Prefer live WebSocketV2 spot tick or fresh spotCache (<10s) before hitting REST quote
     let spot = 0;
     let changePct = 0;
     const wsSpot = this.liveTickMap.get(String(underlying.spotToken));
+    const cachedSpot = this.spotCache.get(upperSym);
     if (wsSpot && (Date.now() - wsSpot.ts) < 30000) {
       spot = wsSpot.ltp;
       const knownClose = this.prevCloseMap.get(String(underlying.spotToken)) || wsSpot.close;
       changePct = knownClose > 0 ? parseFloat((((spot - knownClose) / knownClose) * 100).toFixed(2)) : wsSpot.changePct;
+    } else if (cachedSpot && (Date.now() - cachedSpot.ts) < 10000 && cachedSpot.ltp > 0) {
+      spot = cachedSpot.ltp;
+      changePct = cachedSpot.changePct || 0;
     } else {
       const spotQuotes = await this.fetchQuotesBatch({ [underlying.exchange]: [underlying.spotToken] });
       const spotQ = spotQuotes[0];
@@ -671,6 +761,13 @@ class AngelOneService extends EventEmitter {
     const lastSeedTs = this.chainRestSeedTs.get(cacheKey) || 0;
     const hasMissingTokens = tokens.some(t => !this.liveTickMap.has(String(t)) && !quoteByToken.has(String(t)));
     const needRestQuotes = !preferWsOnly || (hasMissingTokens && (nowTs - lastSeedTs) > 15000);
+
+    const cleanGreekExp = String(matchedExpiry.formatted || '').replace(/-/g, '').toUpperCase();
+    const greekKey = `${upperSym}|${cleanGreekExp}`;
+    const cachedGreek = this.greekCache.get(greekKey);
+    const hasFreshGreeks = cachedGreek && (Date.now() - cachedGreek.ts) < 60000;
+
+    // Fetch REST quotes immediately; only await Option Greeks if already cached, else warm in background
     if (needRestQuotes) {
       this.chainRestSeedTs.set(cacheKey, nowTs);
       for (let i = 0; i < tokens.length; i += 50) {
@@ -686,8 +783,16 @@ class AngelOneService extends EventEmitter {
       }
     }
 
-    // Fetch / read 60s-cached real Option Greeks from Angel One
-    const apiGreeks = await this.fetchOptionGreeks(upperSym, matchedExpiry.formatted);
+    const apiGreeks = hasFreshGreeks ? cachedGreek.data : (cachedGreek?.data || []);
+    if (!hasFreshGreeks && !preferWsOnly) {
+      this.fetchOptionGreeks(upperSym, matchedExpiry.formatted)
+        .then(() => {
+          this.chainCache.delete(cacheKey);
+          this.chainCache.delete(`${upperSym}|${matchedExpiry.formatted}`);
+          this.emit('marketTick');
+        })
+        .catch(() => {});
+    }
     const greekMap = new Map();
     apiGreeks.forEach(g => {
       const strikeNum = Math.round(Number(g.strikePrice));
@@ -788,9 +893,13 @@ class AngelOneService extends EventEmitter {
       chain: rows
     };
 
+    const exactKey = `${upperSym}|${matchedExpiry.formatted}`;
     this.chainCache.set(cacheKey, { ts: Date.now(), data: result });
+    this.chainCache.set(exactKey, { ts: Date.now(), data: result });
     this.lastGoodChainCache.set(cacheKey, result);
+    this.lastGoodChainCache.set(exactKey, result);
     if (!requestedExpiry) this.lastGoodChainCache.set(`${upperSym}|NEAREST`, result);
+    this.scheduleSaveDiskChainCache();
     return result;
   }
 
@@ -849,7 +958,9 @@ class AngelOneService extends EventEmitter {
           return out;
         }
       } catch (err) {
-        console.warn('[AngelOne] Margin estimate error:', err.response?.data?.message || err.message);
+        if (err.code !== 'ENOTFOUND' && err.code !== 'EAI_AGAIN') {
+          console.warn('[AngelOne] Margin estimate error:', err.response?.data?.message || err.message);
+        }
       }
       return null;
     });
@@ -953,6 +1064,7 @@ class AngelOneService extends EventEmitter {
         );
         if (res.data?.status && Array.isArray(res.data?.data)) {
           const candles = res.data.data.map(c => ({
+            ts: String(c[0] || ''),
             date: String(c[0] || '').split('T')[0],
             open: Number(c[1]),
             high: Number(c[2]),

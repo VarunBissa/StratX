@@ -24,7 +24,11 @@ class OiDashboardManager {
     this.lastSymbol = chainData.symbol;
     this.chainData = chainData;
 
-    const nowLabel = new Date().toLocaleTimeString('en-IN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const now = new Date();
+    const dd = String(now.getDate()).padStart(2, '0');
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const hm = now.toLocaleTimeString('en-IN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+    const nowLabel = `${dd}/${mm} ${hm}`;
     this.pcrHistory.push({ ts: nowLabel, pcr: Number(chainData.pcr) || 1 });
     if (this.pcrHistory.length > 60) this.pcrHistory.shift();
 
@@ -237,5 +241,16 @@ class OiDashboardManager {
     ctx.beginPath();
     ctx.arc(toX(pts.length - 1), toY(last.pcr), 4, 0, Math.PI * 2);
     ctx.fill();
+
+    // X-axis Date & Time labels
+    ctx.fillStyle = textCol;
+    ctx.font = '10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    const xCount = Math.min(pts.length, 4);
+    for (let k = 0; k < xCount; k++) {
+      const idx = xCount === 1 ? 0 : Math.round((k / (xCount - 1)) * (pts.length - 1));
+      const lx = Math.max(padL + 24, Math.min(w - padR - 24, toX(idx)));
+      ctx.fillText(pts[idx].ts, lx, h - 6);
+    }
   }
 }

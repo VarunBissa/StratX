@@ -41,6 +41,7 @@ class OptionAnalyzerApp {
     this.oiDashboard = new OiDashboardManager();
     this.ivSkewChart = new IvSkewChartManager('ivSkewCanvas');
     this.chainManager = new OptionChainManager('optionChainTableBody');
+    this.quickChainDrawer = typeof QuickChainDrawer !== 'undefined' ? new QuickChainDrawer(this) : null;
     this.aiCopilot = new AiCopilotClient('chatMessages', 'chatInput', 'chatForm');
     this.basketManager = new BasketManager(this);
     this.paperTrading = new PaperTradingManager(this);
@@ -120,28 +121,79 @@ class OptionAnalyzerApp {
     this.applyTheme(isCurrentlyLight ? 'dark' : 'light');
   }
 
-  initUiEvents() {
-    // Tab switching
-    document.querySelectorAll('.tab-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const tabId = btn.getAttribute('data-tab');
-        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-        btn.classList.add('active');
-        const content = document.getElementById(tabId);
-        if (content) content.classList.add('active');
+  switchTab(tabId) {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === tabId));
+    document.querySelectorAll('.mobile-nav-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === tabId));
+    document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id === tabId));
 
-        // Resize canvas if switching to strategy or backtest tab
-        if (tabId === 'tab-strategy' && this.chartManager) {
-          setTimeout(() => this.chartManager.resizeCanvas(), 50);
-        } else if (tabId === 'tab-oi-dashboard' && this.oiDashboard) {
-          setTimeout(() => this.oiDashboard.renderAll(), 50);
-        } else if (tabId === 'tab-greeks' && this.ivSkewChart) {
-          setTimeout(() => this.ivSkewChart.render(), 50);
-        } else if (tabId === 'tab-backtest' && this.backtestEngine?.lastResult) {
-          setTimeout(() => this.backtestEngine.drawEquityCurve(this.backtestEngine.lastResult.equityCurve), 50);
+    if (tabId === 'tab-strategy' && this.chartManager) {
+      setTimeout(() => this.chartManager.resizeCanvas(), 50);
+    } else if (tabId === 'tab-option-chain') {
+      setTimeout(() => {
+        const target = document.querySelector('#optionChainTableBody .chain-spot-divider-row')
+          || document.querySelector('#optionChainTableBody .atm-row');
+        target?.scrollIntoView({ block: 'center', behavior: 'instant' });
+      }, 40);
+    } else if (tabId === 'tab-oi-dashboard' && this.oiDashboard) {
+      setTimeout(() => this.oiDashboard.renderAll(), 50);
+    } else if (tabId === 'tab-greeks' && this.ivSkewChart) {
+      setTimeout(() => this.ivSkewChart.render(), 50);
+    } else if (tabId === 'tab-backtest' && this.backtestEngine?.lastResult) {
+      setTimeout(() => this.backtestEngine.drawEquityCurve(this.backtestEngine.lastResult.equityCurve), 50);
+    }
+  }
+
+  initUiEvents() {
+    // Tab switching (Desktop & Sticky Mobile Bottom Nav)
+    document.querySelectorAll('.tab-btn, .mobile-nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tabId = btn.getAttribute('data-tab');
+        if (!tabId) return;
+        if (window.innerWidth <= 768 && tabId === 'tab-option-chain' && this.quickChainDrawer) {
+          this.quickChainDrawer.open();
+          return;
         }
+        this.quickChainDrawer?.close();
+        this.switchTab(tabId);
+        if (window.innerWidth <= 768) window.scrollTo({ top: 0, behavior: 'smooth' });
       });
+    });
+
+    // Mobile Left Slide-Out Menu (triggered by tapping App Logo on mobile)
+    const brandTrigger = document.getElementById('appBrandTrigger');
+    const mobileMenu = document.getElementById('mobileLeftMenu');
+    const mobileMenuBackdrop = document.getElementById('mobileLeftMenuBackdrop');
+    const closeMobileMenu = () => {
+      mobileMenu?.classList.remove('open');
+      mobileMenuBackdrop?.classList.remove('active');
+    };
+    const openMobileMenu = () => {
+      const fundAmt = document.getElementById('fundAmount')?.textContent;
+      const menuFund = document.getElementById('mobileMenuFundAmount');
+      if (fundAmt && menuFund) menuFund.textContent = fundAmt;
+      mobileMenu?.classList.add('open');
+      mobileMenuBackdrop?.classList.add('active');
+    };
+    brandTrigger?.addEventListener('click', () => {
+      if (window.innerWidth <= 768) openMobileMenu();
+    });
+    mobileMenuBackdrop?.addEventListener('click', closeMobileMenu);
+    document.getElementById('btnCloseMobileMenu')?.addEventListener('click', closeMobileMenu);
+    document.getElementById('mobileMenuFundsBtn')?.addEventListener('click', () => {
+      closeMobileMenu();
+      document.getElementById('btnSettingsModal')?.click();
+    });
+    document.getElementById('mmBtnLedger')?.addEventListener('click', () => {
+      closeMobileMenu();
+      document.getElementById('btnOpenLedger')?.click();
+    });
+    document.getElementById('mmBtnTheme')?.addEventListener('click', () => {
+      closeMobileMenu();
+      document.getElementById('btnThemeToggle')?.click();
+    });
+    document.getElementById('mmBtnSettings')?.addEventListener('click', () => {
+      closeMobileMenu();
+      document.getElementById('btnSettingsModal')?.click();
     });
 
     // Underlying change
@@ -176,7 +228,6 @@ class OptionAnalyzerApp {
       quickStrategySelect.addEventListener('change', (e) => {
         if (e.target.value) {
           this.applyStrategyTemplate(e.target.value);
-          e.target.value = '';
         }
       });
     }
@@ -228,13 +279,42 @@ class OptionAnalyzerApp {
       });
     }
 
+    // Quick Add Strike Select & Auto-fill Premium
+    const strikeSel = document.getElementById('quickLegStrikeSelect');
+    const customStrikeIn = document.getElementById('quickLegStrike');
+    const quickTypeSel = document.getElementById('quickLegType');
+    const syncQuickPrice = () => {
+      if (!strikeSel || strikeSel.value === 'custom' || !strikeSel.value) return;
+      const strikeNum = Number(strikeSel.value);
+      const row = this.chainData?.chain?.find(r => r.strike === strikeNum);
+      const priceIn = document.getElementById('quickLegPrice');
+      if (row && priceIn) {
+        const t = quickTypeSel?.value || 'CE';
+        priceIn.value = t === 'CE' ? row.ce.ltp : row.pe.ltp;
+      }
+    };
+    if (strikeSel) {
+      strikeSel.addEventListener('change', () => {
+        if (customStrikeIn) {
+          customStrikeIn.style.display = strikeSel.value === 'custom' ? 'inline-block' : 'none';
+        }
+        syncQuickPrice();
+      });
+    }
+    if (quickTypeSel) {
+      quickTypeSel.addEventListener('change', syncQuickPrice);
+    }
+
     // Quick Add Leg Bar
     const btnQuickAdd = document.getElementById('btnQuickAddLeg');
     if (btnQuickAdd) {
       btnQuickAdd.addEventListener('click', () => {
         const action = document.getElementById('quickLegAction').value;
         const type = document.getElementById('quickLegType').value;
-        const strike = parseFloat(document.getElementById('quickLegStrike').value);
+        const selVal = strikeSel?.value;
+        const strike = (selVal && selVal !== 'custom')
+          ? parseFloat(selVal)
+          : parseFloat(document.getElementById('quickLegStrike').value);
         const price = parseFloat(document.getElementById('quickLegPrice').value);
         const lots = parseInt(document.getElementById('quickLegLots').value) || 1;
 
@@ -597,6 +677,7 @@ class OptionAnalyzerApp {
 
     const showGreeks = document.getElementById('chkShowGreeks')?.checked ?? true;
     this.chainManager.render(data, showGreeks);
+    if (this.quickChainDrawer) this.quickChainDrawer.render(data);
     if (this.oiDashboard) this.oiDashboard.update(data);
     if (this.ivSkewChart) this.ivSkewChart.update(data);
 
@@ -605,6 +686,33 @@ class OptionAnalyzerApp {
     }
 
     this.recalculateStrategy();
+  }
+
+  populateQuickAddStrikes(data) {
+    const sel = document.getElementById('quickLegStrikeSelect');
+    if (!sel || !data || !Array.isArray(data.chain) || data.chain.length === 0) return;
+    const prevVal = sel.value;
+    if (prevVal === 'custom') return;
+
+    const atm = data.atmStrike;
+    const opts = data.chain.map(r => {
+      const tag = r.strike === atm ? ' • ATM' : '';
+      return `<option value="${r.strike}">${r.strike}${tag} (C ₹${r.ce.ltp} | P ₹${r.pe.ltp})</option>`;
+    });
+    opts.push('<option value="custom">Custom Strike...</option>');
+    sel.innerHTML = opts.join('');
+
+    if (prevVal && data.chain.some(r => String(r.strike) === prevVal)) {
+      sel.value = prevVal;
+    } else if (atm) {
+      sel.value = String(atm);
+      const row = data.chain.find(r => r.strike === atm);
+      const priceIn = document.getElementById('quickLegPrice');
+      const t = document.getElementById('quickLegType')?.value || 'CE';
+      if (row && priceIn && !priceIn.value) {
+        priceIn.value = t === 'CE' ? row.ce.ltp : row.pe.ltp;
+      }
+    }
   }
 
   scheduleRemoteMarginAndCharges(activeLegs) {
@@ -681,6 +789,10 @@ class OptionAnalyzerApp {
     );
 
     this.legs = legs;
+    const sel = document.getElementById('quickStrategySelect');
+    if (sel && Array.from(sel.options).some(o => o.value === strategyId)) {
+      sel.value = strategyId;
+    }
     this.recalculateStrategy();
     this.showToast(`Applied preset: ${strategyId.replace(/_/g, ' ').toUpperCase()}`, 'info');
   }
@@ -758,6 +870,22 @@ class OptionAnalyzerApp {
     } catch (e) { /* ignore */ }
 
     const activeLegs = this.legs.filter(l => l.enabled !== false);
+    const maxDte = activeLegs.length > 0
+      ? Math.max(1, Math.ceil(Math.max(...activeLegs.map(l => Number(l.daysToExpiry) || 7))))
+      : Math.max(1, Math.ceil(Number(this.chainData?.daysToExpiry) || 30));
+    const sliderDaysEl = document.getElementById('sliderDays');
+    const lblSliderDays = document.getElementById('lblSliderDays');
+    const targetDayNum = document.getElementById('targetDayNum');
+    if (sliderDaysEl) {
+      sliderDaysEl.max = String(maxDte);
+      if (this.targetDaysForward > maxDte) {
+        this.targetDaysForward = maxDte;
+        sliderDaysEl.value = String(maxDte);
+        if (lblSliderDays) lblSliderDays.textContent = `T + ${maxDte} Days`;
+        if (targetDayNum) targetDayNum.textContent = String(maxDte);
+      }
+    }
+
     const evalResult = GreeksEngine.evaluateStrategy(
       activeLegs,
       this.spotPrice,
