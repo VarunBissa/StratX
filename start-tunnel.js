@@ -19,10 +19,13 @@ function cleanup(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   if (watchdogTimer) clearInterval(watchdogTimer);
-  console.log('\n[StratX Tunnel] Shutting down server and tunnel...');
   try { tunnelProc?.kill('SIGTERM'); } catch (_) {}
   try { serverProc?.kill('SIGTERM'); } catch (_) {}
-  setTimeout(() => process.exit(code), 300);
+  setTimeout(() => {
+    try { tunnelProc?.kill('SIGKILL'); } catch (_) {}
+    try { serverProc?.kill('SIGKILL'); } catch (_) {}
+    process.exit(code);
+  }, 250);
 }
 
 process.on('SIGINT', () => cleanup(0));
@@ -41,13 +44,9 @@ async function isOnline() {
 
 async function waitForInternet() {
   if (await isOnline()) return;
-  console.log('[StratX Tunnel] Waiting for internet connection...');
   while (!shuttingDown) {
     await sleep(5000);
-    if (await isOnline()) {
-      console.log('[StratX Tunnel] Internet connection restored.');
-      return;
-    }
+    if (await isOnline()) return;
   }
 }
 
@@ -73,10 +72,7 @@ function waitForLocalServer(timeoutMs = 20000) {
 }
 
 async function sendTelegramLink(tunnelUrl, isReconnect = false) {
-  if (!BOT_TOKEN || !CHAT_ID) {
-    console.warn('[Telegram] TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not found in env; skipping Telegram notification.');
-    return;
-  }
+  if (!BOT_TOKEN || !CHAT_ID) return;
   const chatIds = String(CHAT_ID).split(',').map(s => s.trim()).filter(Boolean);
   const title = isReconnect ? '🔄 <b>StratX Terminal Reconnected</b>' : '🚀 <b>StratX Terminal is Live</b>';
   const text = `${title}\n\n🔗 <a href="${tunnelUrl}">${tunnelUrl}</a>`;
@@ -89,14 +85,12 @@ async function sendTelegramLink(tunnelUrl, isReconnect = false) {
           parse_mode: 'HTML',
           disable_web_page_preview: true
         }, { timeout: 10000 });
-        console.log(`[Telegram] Sent live Cloudflare link to chat ${id}!`);
         break;
       } catch (err) {
-        const desc = err.response?.data?.description || err.message;
         if (attempt < 3) {
           await sleep(3000);
         } else {
-          console.error(`[Telegram] Failed for chat ${id}:`, desc);
+          console.error(`[Telegram] Failed for chat ${id}:`, err.response?.data?.description || err.message);
         }
       }
     }
@@ -105,16 +99,18 @@ async function sendTelegramLink(tunnelUrl, isReconnect = false) {
 
 function startServer() {
   if (shuttingDown) return;
-  console.log(`[StratX Tunnel] Starting local server on port ${PORT}...`);
   serverProc = spawn(process.execPath, ['server.js'], {
     cwd: __dirname,
-    stdio: 'inherit',
+    stdio: ['ignore', 'ignore', 'pipe'],
     env: process.env
+  });
+
+  serverProc.stderr.on('data', (chunk) => {
+    if (!shuttingDown) process.stderr.write(chunk);
   });
 
   serverProc.on('exit', (code) => {
     if (!shuttingDown) {
-      console.error(`[StratX Tunnel] Local server exited (code ${code}). Restarting in 3s...`);
       setTimeout(startServer, 3000);
     }
   });
@@ -126,7 +122,6 @@ async function startTunnel() {
   if (shuttingDown) return;
 
   currentTunnelUrl = null;
-  console.log('[StratX Tunnel] Starting Cloudflare Quick Tunnel...');
   tunnelProc = spawn('cloudflared', ['tunnel', '--url', `http://localhost:${PORT}`, '--no-autoupdate'], {
     cwd: __dirname,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -137,18 +132,15 @@ async function startTunnel() {
   const urlRegex = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
 
   const handleOutput = (chunk) => {
-    const str = chunk.toString();
-    process.stdout.write(str);
-    if (!linkSent) {
-      const match = str.match(urlRegex);
-      if (match) {
-        linkSent = true;
-        currentTunnelUrl = match[0];
-        const isReconnect = hasSentInitialLink;
-        hasSentInitialLink = true;
-        console.log(`\n[StratX Tunnel] Public URL: ${currentTunnelUrl}`);
-        sendTelegramLink(currentTunnelUrl, isReconnect);
-      }
+    if (linkSent) return;
+    const match = chunk.toString().match(urlRegex);
+    if (match) {
+      linkSent = true;
+      currentTunnelUrl = match[0];
+      const isReconnect = hasSentInitialLink;
+      hasSentInitialLink = true;
+      console.log(currentTunnelUrl);
+      sendTelegramLink(currentTunnelUrl, isReconnect);
     }
   };
 
@@ -157,14 +149,12 @@ async function startTunnel() {
 
   tunnelProc.on('error', (err) => {
     console.error('[StratX Tunnel] Failed to start cloudflared:', err.message);
-    console.error('[StratX Tunnel] Make sure cloudflared is installed (pkg install cloudflared in Termux).');
     cleanup(1);
   });
 
-  tunnelProc.on('exit', (code) => {
+  tunnelProc.on('exit', () => {
     currentTunnelUrl = null;
     if (!shuttingDown) {
-      console.error(`[StratX Tunnel] cloudflared exited (code ${code}). Reconnecting in 5s...`);
       setTimeout(startTunnel, 5000);
     }
   });
@@ -185,7 +175,6 @@ function startWatchdog() {
         failCount++;
         if (failCount >= 2) {
           failCount = 0;
-          console.warn('[StratX Tunnel] Tunnel appears stale while online; restarting cloudflared...');
           try { tunnelProc.kill('SIGTERM'); } catch (_) {}
         }
       } else {
@@ -200,7 +189,6 @@ async function main() {
 
   try {
     await waitForLocalServer();
-    console.log(`[StratX Tunnel] Local server is ready on http://localhost:${PORT}`);
   } catch (err) {
     console.error('[StratX Tunnel]', err.message);
     cleanup(1);

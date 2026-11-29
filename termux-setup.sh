@@ -39,11 +39,17 @@ cat << EOF >> "${BASHRC}"
 startx() {
   command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock
   cd "${REPO_DIR}" || return 1
-  while true; do
-    npm run tunnel
-    echo "[startx] Process exited. Restarting in 5s..."
+  local stopped=0
+  trap 'stopped=1' INT TERM
+  while [ "\$stopped" -eq 0 ]; do
+    node start-tunnel.js
+    local code=\$?
+    if [ "\$stopped" -eq 1 ] || [ "\$code" -eq 0 ] || [ "\$code" -eq 130 ]; then
+      break
+    fi
     sleep 5
   done
+  trap - INT TERM
 }
 # <<< StratX startx <<<
 EOF
