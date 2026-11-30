@@ -489,7 +489,30 @@ class OptionAnalyzerApp {
     };
     if (chkShowGreeks) chkShowGreeks.addEventListener('change', syncChainColumns);
     if (chkShowDetails) chkShowDetails.addEventListener('change', syncChainColumns);
-    window.addEventListener('resize', syncChainColumns);
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(syncChainColumns, 150);
+    });
+
+    // Reconnect SSE & refresh stale market state when mobile/desktop tab wakes up or regains network
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        this.loadOptionChain();
+        if (this.isMarketOpen() && this.chainData?.dataSource?.startsWith('Angel One')) {
+          if (!this.eventSource || this.eventSource.readyState === EventSource.CLOSED) {
+            this.connectMarketStream();
+          }
+        }
+        if (this.paperTrading) this.paperTrading.loadPositions?.();
+      }
+    });
+    window.addEventListener('online', () => {
+      this.loadOptionChain();
+      if (this.isMarketOpen() && this.chainData?.dataSource?.startsWith('Angel One')) {
+        this.connectMarketStream();
+      }
+    });
   }
 
   // Fetch System & Connection status
@@ -1236,6 +1259,10 @@ class OptionAnalyzerApp {
 
   // Connect SSE Real-Time Market Stream (WebSocketV2 -> SSE -> Browser)
   connectMarketStream() {
+    if (this._sseReconnectTimer) {
+      clearTimeout(this._sseReconnectTimer);
+      this._sseReconnectTimer = null;
+    }
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = null;
@@ -1243,20 +1270,35 @@ class OptionAnalyzerApp {
     if (!this.isMarketOpen()) return;
 
     const token = StratXAuth.getToken();
+    if (!token) return;
     const url = `/api/market-stream?symbol=${encodeURIComponent(this.currentUnderlying)}&expiry=${encodeURIComponent(this.currentExpiry || '')}&token=${encodeURIComponent(token)}`;
-    this.eventSource = new EventSource(url);
-    this.eventSource.onmessage = (event) => {
+    const es = new EventSource(url);
+    this.eventSource = es;
+
+    es.onmessage = (event) => {
+      this._sseRetryMs = 2000;
       try {
         const data = JSON.parse(event.data);
         this.applyChainPayload(data);
       } catch (e) { /* ignore malformed frame */ }
     };
-    this.eventSource.addEventListener('alert', (event) => {
+    es.addEventListener('alert', (event) => {
       try {
         const triggered = JSON.parse(event.data);
         if (this.alertManager) this.alertManager.handleTriggeredAlerts(triggered);
       } catch (e) { /* ignore */ }
     });
+    es.onerror = () => {
+      if (this.eventSource !== es) return;
+      es.close();
+      this.eventSource = null;
+      if (!this.isMarketOpen() || document.visibilityState === 'hidden') return;
+      const delay = Math.min(30000, this._sseRetryMs || 2000);
+      this._sseRetryMs = Math.min(30000, delay * 2);
+      this._sseReconnectTimer = setTimeout(() => {
+        this.connectMarketStream();
+      }, delay);
+    };
   }
 
   // Real-time live streaming (WebSocketV2 + SSE) or tick simulation (when offline):

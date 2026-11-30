@@ -4,8 +4,25 @@ class GeminiService {
   constructor() {
     this.apiKey = process.env.GEMINI_API_KEY || '';
     // Recommended active free models on Google AI Studio
-    this.model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
-    this.fallbackModels = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-flash-latest'];
+    this.model = process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite';
+    this.fallbackModels = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
+    this.modelCooldowns = new Map(); // modelName -> timestamp until which model is skipped
+    this.lastCallMs = 0;
+    this.callChain = Promise.resolve();
+  }
+
+  _scheduleCall(fn) {
+    const run = this.callChain.then(async () => {
+      const wait = Math.max(0, 1500 - (Date.now() - this.lastCallMs));
+      if (wait > 0) await new Promise(r => setTimeout(r, wait));
+      try {
+        return await fn();
+      } finally {
+        this.lastCallMs = Date.now();
+      }
+    });
+    this.callChain = run.catch(() => {});
+    return run;
   }
 
   isConfigured() {
@@ -305,87 +322,107 @@ Your goals:
       return this.generateLocalAgentResponse(message, currentAppState);
     }
 
-    // Try primary model and fallbacks if necessary
-    const modelsToTry = [this.model, ...this.fallbackModels.filter(m => m !== this.model)];
-    
-    for (const modelName of modelsToTry) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${this.apiKey}`;
-        
-        // Prepare context
-        const contextPrompt = `CURRENT APP STATE:\n` +
-          `- Underlying: ${currentAppState.underlying || 'NIFTY'}\n` +
-          `- Spot Price: ₹${currentAppState.spotPrice || 24350}\n` +
-          `- Active Legs: ${JSON.stringify(currentAppState.legs || [])}\n` +
-          `- Strategy Metrics: Max Profit: ${currentAppState.maxProfit || 'N/A'}, Max Loss: ${currentAppState.maxLoss || 'N/A'}, POP: ${currentAppState.pop || 'N/A'}%\n\n`;
+    // Try primary model and healthy fallbacks (skipping models in cooldown)
+    const now = Date.now();
+    const candidates = [this.model, ...this.fallbackModels.filter(m => m !== this.model)];
+    const modelsToTry = candidates.filter(m => (this.modelCooldowns.get(m) || 0) <= now);
+    const activeModels = modelsToTry.length > 0 ? modelsToTry : candidates;
 
-        const contents = [];
-        
-        // Format history
-        if (Array.isArray(history)) {
-          for (const item of history.slice(-6)) {
-            contents.push({
-              role: item.role === 'user' ? 'user' : 'model',
-              parts: [{ text: item.text }]
-            });
-          }
-        }
+    // Prepare context once
+    const contextPrompt = `CURRENT APP STATE:\n` +
+      `- Underlying: ${currentAppState.underlying || 'NIFTY'}\n` +
+      `- Spot Price: ₹${currentAppState.spotPrice || 24350}\n` +
+      `- Active Legs: ${JSON.stringify(currentAppState.legs || [])}\n` +
+      `- Strategy Metrics: Max Profit: ${currentAppState.maxProfit || 'N/A'}, Max Loss: ${currentAppState.maxLoss || 'N/A'}, POP: ${currentAppState.pop || 'N/A'}%\n\n`;
 
-        // Add current user message with state context
+    const contents = [];
+    if (Array.isArray(history)) {
+      for (const item of history.slice(-6)) {
         contents.push({
-          role: 'user',
-          parts: [{ text: `${contextPrompt}USER REQUEST: ${message}` }]
+          role: item.role === 'user' ? 'user' : 'model',
+          parts: [{ text: item.text }]
         });
+      }
+    }
+    contents.push({
+      role: 'user',
+      parts: [{ text: `${contextPrompt}USER REQUEST: ${message}` }]
+    });
 
-        const requestBody = {
-          contents: contents,
-          systemInstruction: {
-            parts: [{ text: this.getSystemInstruction() }]
-          },
-          tools: [{
-            functionDeclarations: this.getToolDeclarations()
-          }],
-          generationConfig: {
-            temperature: 0.3,
-            maxOutputTokens: 1000
+    const requestBody = {
+      contents,
+      systemInstruction: {
+        parts: [{ text: this.getSystemInstruction() }]
+      },
+      tools: [{
+        functionDeclarations: this.getToolDeclarations()
+      }],
+      generationConfig: {
+        temperature: 0.3,
+        maxOutputTokens: 1000
+      }
+    };
+
+    for (const modelName of activeModels) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${this.apiKey}`;
+          const response = await this._scheduleCall(() =>
+            axios.post(url, requestBody, {
+              headers: { 'Content-Type': 'application/json' },
+              timeout: 25000
+            })
+          );
+
+          const candidate = response.data?.candidates?.[0];
+          if (!candidate) {
+            throw new Error('Empty response from Gemini API');
           }
-        };
 
-        const response = await axios.post(url, requestBody, {
-          headers: { 'Content-Type': 'application/json' },
-          timeout: 25000
-        });
+          const parts = candidate.content?.parts || [];
+          let textReply = '';
+          let toolCall = null;
 
-        const candidate = response.data?.candidates?.[0];
-        if (!candidate) {
-          throw new Error('Empty response from Gemini API');
+          for (const part of parts) {
+            if (part.text) textReply += part.text;
+            if (part.functionCall) {
+              toolCall = {
+                name: part.functionCall.name,
+                parameters: part.functionCall.args || {}
+              };
+            }
+          }
+
+          return {
+            reply: textReply || 'Strategy action dispatched.',
+            action: toolCall,
+            modelUsed: modelName
+          };
+        } catch (err) {
+          const status = err.response?.status;
+          const errMsg = err.response?.data?.error?.message || err.message;
+          console.warn(`[GeminiService] Model ${modelName} (${status || 'ERR'}) error:`, errMsg);
+
+          if (status === 401 || status === 403) {
+            // Invalid or unauthorized API key: fall back immediately instead of burning all models
+            return this.generateLocalAgentResponse(message, currentAppState);
+          }
+          if (status === 404) {
+            // Model deprecated or unavailable: cool down for 1 hour
+            this.modelCooldowns.set(modelName, Date.now() + 60 * 60 * 1000);
+            break;
+          }
+          if (status === 429) {
+            const retryAfterSec = Number(err.response?.headers?.['retry-after']) || 60;
+            this.modelCooldowns.set(modelName, Date.now() + retryAfterSec * 1000);
+            break;
+          }
+          if (status === 503 && attempt === 0) {
+            await new Promise(r => setTimeout(r, 800 + Math.floor(Math.random() * 400)));
+            continue;
+          }
+          break;
         }
-
-        const parts = candidate.content?.parts || [];
-        let textReply = '';
-        let toolCall = null;
-
-        for (const part of parts) {
-          if (part.text) {
-            textReply += part.text;
-          }
-          if (part.functionCall) {
-            toolCall = {
-              name: part.functionCall.name,
-              parameters: part.functionCall.args || {}
-            };
-          }
-        }
-
-        return {
-          reply: textReply || 'Strategy action dispatched.',
-          action: toolCall,
-          modelUsed: modelName
-        };
-      } catch (err) {
-        console.warn(`[GeminiService] Model ${modelName} returned error:`, err.response?.data?.error?.message || err.message);
-        // Continue to fallback model on any error (high demand 503, rate limits, model deprecated 400/404)
-        continue;
       }
     }
 

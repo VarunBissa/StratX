@@ -13,6 +13,7 @@ const LOGO_PNG_PATH = path.join(__dirname, '..', 'public', 'images', 'stratx-log
 class EmailService {
   constructor() {
     this.transporter = null;
+    this.transporterKey = '';
     this.resolvedHostIp = null;
     this.resolvedAt = 0;
   }
@@ -48,8 +49,21 @@ class EmailService {
     const originalHost = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
     const port = Number(process.env.SMTP_PORT || 587);
     const targetHost = await this.resolveIpv4Host(originalHost);
+    const key = `${targetHost}:${port}:${process.env.SMTP_USER || ''}`;
 
-    return nodemailer.createTransport({
+    if (this.transporter && this.transporterKey === key) {
+      return this.transporter;
+    }
+
+    if (this.transporter && typeof this.transporter.close === 'function') {
+      try { this.transporter.close(); } catch (_) {}
+    }
+
+    this.transporterKey = key;
+    this.transporter = nodemailer.createTransport({
+      pool: true,
+      maxConnections: 3,
+      maxMessages: 50,
       host: targetHost,
       port,
       secure: port === 465,
@@ -64,6 +78,7 @@ class EmailService {
         pass: process.env.SMTP_PASS
       }
     });
+    return this.transporter;
   }
 
   buildOtpEmailHtml(otp, purpose, firstName) {

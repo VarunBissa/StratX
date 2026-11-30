@@ -1,6 +1,7 @@
 require('dotenv').config();
-const { spawn } = require('child_process');
+const { spawn, execSync } = require('child_process');
 const http = require('http');
+const os = require('os');
 const dns = require('dns').promises;
 const axios = require('axios');
 
@@ -71,12 +72,74 @@ function waitForLocalServer(timeoutMs = 20000) {
   });
 }
 
+function isPrivateLanIp(ip) {
+  if (!ip) return false;
+  if (ip.startsWith('192.168.') || ip.startsWith('10.')) return true;
+  const parts = ip.split('.').map(Number);
+  return parts.length === 4 && parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31;
+}
+
+function getLocalNetworkUrls() {
+  const candidates = [];
+  const seen = new Set();
+
+  const addCandidate = (name, ip) => {
+    if (!ip || ip === '127.0.0.1' || seen.has(ip)) return;
+    seen.add(ip);
+    const lower = String(name || '').toLowerCase();
+    const isLanIface = /^(wlan|wl|ap|eth|en|wi-fi|wifi)/.test(lower);
+    const isVirtualOrCell = /^(rmnet|ccmni|tun|tap|ppp|docker|veth|br-|virbr)/.test(lower);
+    const score = (isLanIface ? 4 : 0) + (isPrivateLanIp(ip) ? 2 : 0) - (isVirtualOrCell ? 3 : 0);
+    candidates.push({ name, ip, score });
+  };
+
+  try {
+    const nets = os.networkInterfaces();
+    for (const [name, addrs] of Object.entries(nets || {})) {
+      for (const addr of addrs || []) {
+        const isV4 = addr.family === 'IPv4' || addr.family === 4;
+        if (isV4 && !addr.internal) {
+          addCandidate(name, addr.address);
+        }
+      }
+    }
+  } catch (_) {
+    // Some Android/Termux builds restrict os.networkInterfaces(); fall back below
+  }
+
+  if (candidates.length === 0) {
+    try {
+      const out = execSync('ip -4 -o addr show 2>/dev/null || ifconfig 2>/dev/null', {
+        encoding: 'utf8',
+        timeout: 2000
+      });
+      for (const line of out.split('\n')) {
+        const ipMatch = line.match(/inet\s+(?:addr:)?(\d+\.\d+\.\d+\.\d+)/);
+        if (ipMatch && ipMatch[1] !== '127.0.0.1') {
+          const ifaceMatch = line.match(/^\d+:\s+([^\s:]+)|^([^\s:]+):/);
+          const ifaceName = ifaceMatch ? (ifaceMatch[1] || ifaceMatch[2]) : 'lan';
+          addCandidate(ifaceName, ipMatch[1]);
+        }
+      }
+    } catch (_) { /* ignore */ }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates.map(c => `http://${c.ip}:${PORT}`);
+}
+
 async function sendTelegramLink(tunnelUrl, isReconnect = false) {
   if (!BOT_TOKEN || !CHAT_ID) return;
   const chatIds = String(CHAT_ID).split(',').map(s => s.trim()).filter(Boolean);
   const title = isReconnect ? '🔄 <b>StratX Terminal Reconnected</b>' : '🚀 <b>StratX Terminal is Live</b>';
-  const text = `${title}\n\n🔗 <a href="${tunnelUrl}">${tunnelUrl}</a>`;
-  for (const id of chatIds) {
+  const localUrls = getLocalNetworkUrls();
+  const localSection = localUrls.length > 0
+    ? `\n🏠 <b>Local Network:</b>\n${localUrls.map(u => `• <a href="${u}">${u}</a>`).join('\n')}`
+    : `\n🏠 <b>Local:</b> http://localhost:${PORT}`;
+  const text = `${title}\n\n🔗 <b>Public Tunnel:</b>\n<a href="${tunnelUrl}">${tunnelUrl}</a>\n${localSection}`;
+  for (let i = 0; i < chatIds.length; i++) {
+    const id = chatIds[i];
+    if (i > 0) await sleep(1050); // Respect Telegram 1 msg/sec per-chat / burst pacing
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         await axios.post(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
@@ -87,8 +150,10 @@ async function sendTelegramLink(tunnelUrl, isReconnect = false) {
         }, { timeout: 10000 });
         break;
       } catch (err) {
+        const retryAfterSec = Number(err.response?.data?.parameters?.retry_after);
+        const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 3000;
         if (attempt < 3) {
-          await sleep(3000);
+          await sleep(waitMs);
         } else {
           console.error(`[Telegram] Failed for chat ${id}:`, err.response?.data?.description || err.message);
         }

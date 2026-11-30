@@ -23,6 +23,49 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json());
 
+// Lightweight in-memory IP rate limiter for auth & AI endpoints
+function createRateLimiter({ windowMs, max, message }) {
+  const hits = new Map();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of hits.entries()) {
+      if (now > v.resetAt) hits.delete(k);
+    }
+  }, Math.max(30000, windowMs));
+  if (typeof timer.unref === 'function') timer.unref();
+
+  return (req, res, next) => {
+    const ip = req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || 'local';
+    const now = Date.now();
+    let entry = hits.get(ip);
+    if (!entry || now > entry.resetAt) {
+      entry = { count: 0, resetAt: now + windowMs };
+      hits.set(ip, entry);
+    }
+    entry.count += 1;
+    if (entry.count > max) {
+      const retryAfter = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(429).json({ error: message || 'Too many requests, please slow down.' });
+    }
+    next();
+  };
+}
+
+const authRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 25,
+  message: 'Too many authentication requests. Please wait a minute and try again.'
+});
+const aiRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 20,
+  message: 'Too many AI Copilot requests. Please wait a moment.'
+});
+
+app.use('/api/auth', authRateLimiter);
+app.use('/api/ai', aiRateLimiter);
+
 // Lightweight gzip compression for faster transfers over Cloudflare/remote tunnels (skip SSE)
 app.use((req, res, next) => {
   if (req.path === '/api/market-stream') return next();

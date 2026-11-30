@@ -52,16 +52,22 @@ class AngelOneService extends EventEmitter {
     this.isAuthenticated = false;
     this.baseUrl = 'https://apiconnect.angelone.in';
 
-    // Rate-limiters (per client code)
-    this.lastQuoteCallMs = 0;      // Quote limit: 1 req/sec -> enforce >= 1050ms spacing
-    this.lastGreekCallMs = 0;      // OptionGreek limit: 1 req/sec -> enforce >= 1100ms spacing
-    this.quoteChain = Promise.resolve();
-    this.greekChain = Promise.resolve();
+    // Per-endpoint rate limiters (aligned with Angel One SmartAPI official limits)
+    this.quoteLimiter = this._createRateLimiter(1100);   // market/v1/quote: 1 req/sec
+    this.greekLimiter = this._createRateLimiter(1050);   // optionGreek / OIBuildup / PCR: ~1 req/sec safe spacing
+    this.candleLimiter = this._createRateLimiter(380);   // getCandleData: 3 req/sec
+    this.marginLimiter = this._createRateLimiter(150);   // margin/v1/batch & estimateCharges: 10 req/sec
 
-    // Caches
+    // Login concurrency & rate-limit backoff (loginByPassword: 1 req/sec)
+    this.loginInFlight = null;
+    this.lastLoginAttemptMs = 0;
+    this.loginBackoffUntil = 0;
+
+    // Caches & in-flight deduplication
     this.scripContracts = null;
     this.scripLoadedAt = 0;
     this.chainCache = new Map();
+    this.wsSnapshotCache = new Map(); // 300ms memoization for SSE multi-client broadcasts
     this.lastGoodChainCache = new Map();
     this.greekCache = new Map();   // 60s cache for real optionGreek API anchor
     this.spotCache = new Map();
@@ -76,6 +82,12 @@ class AngelOneService extends EventEmitter {
     this.baselineOiMap = new Map();
     this.underlyingsInFlight = null;
     this.chainInFlight = new Map();
+    this.greekInFlight = new Map();
+    this.oiInFlight = new Map();
+    this.pcrInFlight = new Map();
+    this.marginInFlight = new Map();
+    this.chargesInFlight = new Map();
+    this.candleInFlight = new Map();
     this._saveChainTimer = null;
     this.loadDiskChainCache();
 
@@ -147,41 +159,69 @@ class AngelOneService extends EventEmitter {
     }
   }
 
-  async login() {
+  async login(force = false) {
     if (!this.isConfigured()) {
       return { success: false, message: 'Angel One credentials not configured in .env' };
     }
-    try {
-      const totp = this.generateTotp();
-      if (!totp) return { success: false, message: 'Invalid TOTP Secret' };
-
-      console.log(`[AngelOne] Logging in for client code: ${this.clientCode}...`);
-      const smart_api = new SmartAPI({ api_key: this.apiKey });
-      const response = await smart_api.generateSession(this.clientCode, this.pin, totp);
-
-      if (response && response.status && response.data) {
-        this.jwtToken = response.data.jwtToken;
-        this.refreshToken = response.data.refreshToken;
-        this.feedToken = response.data.feedToken;
-        this.isAuthenticated = true;
-        console.log('[AngelOne] Authentication successful!');
-        this.initWebSocket().catch(() => {});
-        // Pre-warm Scrip Master, Underlyings, and default NIFTY chain in background
-        this.ensureScripMaster()
-          .then(() => this.getLiveUnderlyings())
-          .then(() => this.getLiveOptionChain('NIFTY'))
-          .catch(() => {});
-        return { success: true, data: response.data };
-      } else {
-        this.isAuthenticated = false;
-        return { success: false, message: response?.message || 'Authentication failed' };
-      }
-    } catch (error) {
-      this.isAuthenticated = false;
-      const errMsg = error.response?.data?.message || error.message;
-      console.error('[AngelOne] Login error:', errMsg);
-      return { success: false, message: errMsg };
+    if (this.loginInFlight) {
+      return this.loginInFlight;
     }
+    if (!force && Date.now() < this.loginBackoffUntil) {
+      const waitSec = Math.ceil((this.loginBackoffUntil - Date.now()) / 1000);
+      return { success: false, message: `Angel One login cooling down (${waitSec}s) after rate limit` };
+    }
+
+    this.loginInFlight = (async () => {
+      try {
+        const sinceLastMs = Date.now() - this.lastLoginAttemptMs;
+        if (sinceLastMs < 2000) {
+          await new Promise(r => setTimeout(r, 2000 - sinceLastMs));
+        }
+        this.lastLoginAttemptMs = Date.now();
+
+        const totp = this.generateTotp();
+        if (!totp) return { success: false, message: 'Invalid TOTP Secret' };
+
+        console.log(`[AngelOne] Logging in for client code: ${this.clientCode}...`);
+        const smart_api = new SmartAPI({ api_key: this.apiKey });
+        const response = await smart_api.generateSession(this.clientCode, this.pin, totp);
+
+        if (response && response.status && response.data) {
+          this.jwtToken = response.data.jwtToken;
+          this.refreshToken = response.data.refreshToken;
+          this.feedToken = response.data.feedToken;
+          this.isAuthenticated = true;
+          this.loginBackoffUntil = 0;
+          console.log('[AngelOne] Authentication successful!');
+          this.initWebSocket().catch(() => {});
+          // Pre-warm Scrip Master, Underlyings, and default NIFTY chain in background
+          this.ensureScripMaster()
+            .then(() => this.getLiveUnderlyings())
+            .then(() => this.getLiveOptionChain('NIFTY'))
+            .catch(() => {});
+          return { success: true, data: response.data };
+        } else {
+          this.isAuthenticated = false;
+          const msg = response?.message || 'Authentication failed';
+          if (/exceeding access rate|rate/i.test(msg)) {
+            this.loginBackoffUntil = Date.now() + 15000;
+          }
+          return { success: false, message: msg };
+        }
+      } catch (error) {
+        this.isAuthenticated = false;
+        const errMsg = error.response?.data?.message || (typeof error.response?.data === 'string' ? error.response.data : '') || error.message;
+        if (error.response?.status === 429 || error.response?.status === 403 || /exceeding access rate|rate/i.test(errMsg)) {
+          this.loginBackoffUntil = Date.now() + 15000;
+        }
+        console.error('[AngelOne] Login error:', errMsg);
+        return { success: false, message: errMsg };
+      } finally {
+        this.loginInFlight = null;
+      }
+    })();
+
+    return this.loginInFlight;
   }
 
   // -------------------------------------------------------------
@@ -240,6 +280,14 @@ class AngelOneService extends EventEmitter {
             this.emit('marketTick');
           }, 350);
         }
+      });
+
+      ws.on('close', () => {
+        this.wsConnected = false;
+      });
+      ws.on('error', (err) => {
+        this.wsConnected = false;
+        console.warn('[AngelOne] WebSocketV2 error:', err?.message || err);
       });
 
       this.wsClient = ws;
@@ -388,53 +436,44 @@ class AngelOneService extends EventEmitter {
     };
   }
 
-  scheduleQuoteCall(fn) {
-    const run = this.quoteChain.then(async () => {
-      const wait = Math.max(0, 1050 - (Date.now() - this.lastQuoteCallMs));
-      if (wait > 0) await new Promise(r => setTimeout(r, wait));
-      try {
-        return await fn();
-      } finally {
-        this.lastQuoteCallMs = Date.now();
-      }
-    });
-    this.quoteChain = run.catch(() => {});
-    return run;
+  _createRateLimiter(minIntervalMs) {
+    let lastCallMs = 0;
+    let chain = Promise.resolve();
+    return (fn) => {
+      const run = chain.then(async () => {
+        const wait = Math.max(0, minIntervalMs - (Date.now() - lastCallMs));
+        if (wait > 0) await new Promise(r => setTimeout(r, wait));
+        try {
+          return await fn();
+        } finally {
+          lastCallMs = Date.now();
+        }
+      });
+      chain = run.catch(() => {});
+      return run;
+    };
   }
 
-  scheduleGreekCall(fn) {
-    const run = this.greekChain.then(async () => {
-      const wait = Math.max(0, 1100 - (Date.now() - this.lastGreekCallMs));
-      if (wait > 0) await new Promise(r => setTimeout(r, wait));
-      try {
-        return await fn();
-      } finally {
-        this.lastGreekCallMs = Date.now();
-      }
-    });
-    this.greekChain = run.catch(() => {});
-    return run;
+  _isTokenExpiredResponse(resData) {
+    const code = String(resData?.errorcode || '').toUpperCase();
+    const msg = String(resData?.message || '').toLowerCase();
+    return code === 'AG8001' || code === 'AG8002' || msg.includes('invalid token') || msg.includes('token expired');
   }
 
-  async fetchQuotesBatch(exchangeTokens) {
-    if (!this.isAuthenticated) await this.login();
-    if (!this.isAuthenticated) return [];
+  async _requestWithRetry(limiter, requestFn, { label = 'API', ensureAuth = true } = {}) {
+    if (ensureAuth && !this.isAuthenticated) await this.login();
+    if (ensureAuth && !this.isAuthenticated) return null;
 
-    return this.scheduleQuoteCall(async () => {
+    return limiter(async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const res = await axios.post(
-            `${this.baseUrl}/rest/secure/angelbroking/market/v1/quote`,
-            { mode: 'FULL', exchangeTokens },
-            { headers: this.getAuthHeaders(), timeout: 15000 }
-          );
-          if (res.data?.status && res.data?.data?.fetched) {
-            return res.data.data.fetched;
+          const res = await requestFn();
+          if (res?.data && !res.data.status && this._isTokenExpiredResponse(res.data)) {
+            this.isAuthenticated = false;
+            await this.login(true);
+            if (attempt === 0 && this.isAuthenticated) continue;
           }
-          if (res.data?.errorcode === 'AG8001' || res.data?.message?.toLowerCase().includes('token')) {
-            await this.login();
-          }
-          return [];
+          return res;
         } catch (err) {
           const status = err.response?.status;
           const isDnsOrNet =
@@ -443,52 +482,83 @@ class AngelOneService extends EventEmitter {
             err.code === 'ECONNRESET' ||
             err.code === 'ETIMEDOUT' ||
             err.code === 'ECONNABORTED';
+
           if (status === 401) {
-            await this.login();
+            this.isAuthenticated = false;
+            await this.login(true);
           }
+
           if (attempt === 0) {
-            const backoffMs = (status === 403 || status === 429 || isDnsOrNet) ? 1100 : 500;
+            const backoffMs = (status === 403 || status === 429 || isDnsOrNet) ? 1200 : 500;
             await new Promise(r => setTimeout(r, backoffMs));
-          } else if (!isDnsOrNet) {
-            console.warn(`[AngelOne] Quote batch failed (${status || 'ERR'}):`, err.response?.data?.message || err.message);
-          } else {
-            console.warn(`[AngelOne] Network/timeout (${err.code}); using cached/WS data.`);
+            continue;
           }
+
+          if (!isDnsOrNet) {
+            console.warn(`[AngelOne] ${label} failed (${status || 'ERR'}):`, err.response?.data?.message || err.message);
+          } else {
+            console.warn(`[AngelOne] ${label} network/timeout (${err.code}); using cached/WS data.`);
+          }
+          return null;
         }
       }
-      return [];
+      return null;
     });
   }
 
-  // Fetch & cache real Option Greeks from Angel One (60s cache, <= 1 req/sec)
+  async fetchQuotesBatch(exchangeTokens) {
+    const res = await this._requestWithRetry(
+      this.quoteLimiter,
+      () => axios.post(
+        `${this.baseUrl}/rest/secure/angelbroking/market/v1/quote`,
+        { mode: 'FULL', exchangeTokens },
+        { headers: this.getAuthHeaders(), timeout: 15000 }
+      ),
+      { label: 'QuoteBatch' }
+    );
+    if (res?.data?.status && res?.data?.data?.fetched) {
+      return res.data.data.fetched;
+    }
+    return [];
+  }
+
+  // Fetch & cache real Option Greeks from Angel One (60s cache, <= 1 req/sec, deduplicated)
   async fetchOptionGreeks(symbol, expiryFormatted) {
     if (!this.isAuthenticated) return [];
+    const upperSym = String(symbol || '').toUpperCase();
     const cleanExpiry = String(expiryFormatted || '').replace(/-/g, '').toUpperCase();
     if (!cleanExpiry) return [];
 
-    const cacheKey = `${symbol.toUpperCase()}|${cleanExpiry}`;
+    const cacheKey = `${upperSym}|${cleanExpiry}`;
     const cached = this.greekCache.get(cacheKey);
     if (cached && (Date.now() - cached.ts) < 60000) {
       return cached.data;
     }
+    if (this.greekInFlight.has(cacheKey)) {
+      return this.greekInFlight.get(cacheKey);
+    }
 
-    return this.scheduleGreekCall(async () => {
-      try {
-        const res = await axios.post(
+    const p = (async () => {
+      const res = await this._requestWithRetry(
+        this.greekLimiter,
+        () => axios.post(
           `${this.baseUrl}/rest/secure/angelbroking/marketData/v1/optionGreek`,
-          { name: symbol.toUpperCase(), expirydate: cleanExpiry },
+          { name: upperSym, expirydate: cleanExpiry },
           { headers: this.getAuthHeaders(), timeout: 12000 }
-        );
-        if (res.data?.status && Array.isArray(res.data?.data)) {
-          this.greekCache.set(cacheKey, { ts: Date.now(), data: res.data.data });
-          return res.data.data;
-        }
-        return cached?.data || [];
-      } catch (err) {
-        console.warn('[AngelOne] OptionGreek error:', err.response?.data?.message || err.message);
-        return cached?.data || [];
+        ),
+        { label: 'OptionGreek', ensureAuth: false }
+      );
+      if (res?.data?.status && Array.isArray(res?.data?.data)) {
+        this.greekCache.set(cacheKey, { ts: Date.now(), data: res.data.data });
+        return res.data.data;
       }
+      return cached?.data || [];
+    })().finally(() => {
+      this.greekInFlight.delete(cacheKey);
     });
+
+    this.greekInFlight.set(cacheKey, p);
+    return p;
   }
 
   async ensureScripMaster() {
@@ -653,7 +723,12 @@ class AngelOneService extends EventEmitter {
     const upperSym = (symbol || 'NIFTY').toUpperCase();
     const cacheKey = `${upperSym}|${requestedExpiry || 'NEAREST'}`;
 
-    if (!preferWsOnly) {
+    if (preferWsOnly) {
+      const wsSnap = this.wsSnapshotCache.get(cacheKey);
+      if (wsSnap && (Date.now() - wsSnap.ts) < 300) {
+        return wsSnap.data;
+      }
+    } else {
       const cached = this.chainCache.get(cacheKey);
       if (cached && (Date.now() - cached.ts) < 15000) {
         return cached.data;
@@ -926,8 +1001,11 @@ class AngelOneService extends EventEmitter {
     };
 
     const exactKey = `${upperSym}|${matchedExpiry.formatted}`;
-    this.chainCache.set(cacheKey, { ts: Date.now(), data: result });
-    this.chainCache.set(exactKey, { ts: Date.now(), data: result });
+    const nowDone = Date.now();
+    this.wsSnapshotCache.set(cacheKey, { ts: nowDone, data: result });
+    this.wsSnapshotCache.set(exactKey, { ts: nowDone, data: result });
+    this.chainCache.set(cacheKey, { ts: nowDone, data: result });
+    this.chainCache.set(exactKey, { ts: nowDone, data: result });
     this.lastGoodChainCache.set(cacheKey, result);
     this.lastGoodChainCache.set(exactKey, result);
     if (!requestedExpiry) this.lastGoodChainCache.set(`${upperSym}|NEAREST`, result);
@@ -964,41 +1042,46 @@ class AngelOneService extends EventEmitter {
     });
   }
 
-  // Read-only Margin Estimation via Angel One margin/v1/batch
+  // Read-only Margin Estimation via Angel One margin/v1/batch (10 req/sec, max 50 positions)
   async fetchMarginEstimate(positions) {
     if (!this.isAuthenticated || !Array.isArray(positions) || positions.length === 0) return null;
     if (positions.some(p => !p.token)) return null;
 
-    const cacheKey = JSON.stringify(positions);
+    const batch = positions.slice(0, 50);
+    const cacheKey = JSON.stringify(batch);
     const cached = this.marginCache.get(cacheKey);
     if (cached && (Date.now() - cached.ts) < 60000) return cached.data;
+    if (this.marginInFlight.has(cacheKey)) return this.marginInFlight.get(cacheKey);
 
-    return this.scheduleQuoteCall(async () => {
-      try {
-        const res = await axios.post(
+    const p = (async () => {
+      const res = await this._requestWithRetry(
+        this.marginLimiter,
+        () => axios.post(
           `${this.baseUrl}/rest/secure/angelbroking/margin/v1/batch`,
-          { positions },
+          { positions: batch },
           { headers: this.getAuthHeaders(), timeout: 8000 }
-        );
-        if (res.data?.status && res.data?.data) {
-          const d = res.data.data;
-          const total = Math.round(Number(d.totalMarginRequired) || 0);
-          const span = Math.round(Number(d.marginComponents?.spanMargin) || total * 0.72);
-          const exposure = Math.round(Number(d.marginComponents?.exposureMargin) || Math.max(0, total - span));
-          const out = { totalMarginRequired: total, spanMargin: span, exposureMargin: exposure, source: 'Angel One Margin API' };
-          this.marginCache.set(cacheKey, { ts: Date.now(), data: out });
-          return out;
-        }
-      } catch (err) {
-        if (err.code !== 'ENOTFOUND' && err.code !== 'EAI_AGAIN') {
-          console.warn('[AngelOne] Margin estimate error:', err.response?.data?.message || err.message);
-        }
+        ),
+        { label: 'MarginEstimate', ensureAuth: false }
+      );
+      if (res?.data?.status && res?.data?.data) {
+        const d = res.data.data;
+        const total = Math.round(Number(d.totalMarginRequired) || 0);
+        const span = Math.round(Number(d.marginComponents?.spanMargin) || total * 0.72);
+        const exposure = Math.round(Number(d.marginComponents?.exposureMargin) || Math.max(0, total - span));
+        const out = { totalMarginRequired: total, spanMargin: span, exposureMargin: exposure, source: 'Angel One Margin API' };
+        this.marginCache.set(cacheKey, { ts: Date.now(), data: out });
+        return out;
       }
       return null;
+    })().finally(() => {
+      this.marginInFlight.delete(cacheKey);
     });
+
+    this.marginInFlight.set(cacheKey, p);
+    return p;
   }
 
-  // Read-only Charges Estimation via Angel One brokerage/v1/estimateCharges
+  // Read-only Charges Estimation via Angel One brokerage/v1/estimateCharges (10 req/sec)
   async fetchChargesEstimate(orders) {
     if (!this.isAuthenticated || !Array.isArray(orders) || orders.length === 0) return null;
     if (orders.some(o => !o.symbol_name)) return null;
@@ -1006,112 +1089,139 @@ class AngelOneService extends EventEmitter {
     const cacheKey = JSON.stringify(orders);
     const cached = this.chargesCache.get(cacheKey);
     if (cached && (Date.now() - cached.ts) < 60000) return cached.data;
+    if (this.chargesInFlight.has(cacheKey)) return this.chargesInFlight.get(cacheKey);
 
-    return this.scheduleQuoteCall(async () => {
-      try {
-        const res = await axios.post(
+    const p = (async () => {
+      const res = await this._requestWithRetry(
+        this.marginLimiter,
+        () => axios.post(
           `${this.baseUrl}/rest/secure/angelbroking/brokerage/v1/estimateCharges`,
           { orders },
           { headers: this.getAuthHeaders(), timeout: 8000 }
-        );
-        if (res.data?.status && res.data?.data?.summary) {
-          const s = res.data.data.summary;
-          const out = {
-            totalCharges: Math.round(Number(s.total_charges) || 0),
-            brokerage: Math.round(Number(s.trade_value ? 20 * orders.length : 0)),
-            source: 'Angel One Charges API'
-          };
-          this.chargesCache.set(cacheKey, { ts: Date.now(), data: out });
-          return out;
-        }
-      } catch (err) {
-        console.warn('[AngelOne] Charges estimate error:', err.response?.data?.message || err.message);
+        ),
+        { label: 'ChargesEstimate', ensureAuth: false }
+      );
+      if (res?.data?.status && res?.data?.data?.summary) {
+        const s = res.data.data.summary;
+        const out = {
+          totalCharges: Math.round(Number(s.total_charges) || 0),
+          brokerage: Math.round(Number(s.trade_value ? 20 * orders.length : 0)),
+          source: 'Angel One Charges API'
+        };
+        this.chargesCache.set(cacheKey, { ts: Date.now(), data: out });
+        return out;
       }
       return null;
+    })().finally(() => {
+      this.chargesInFlight.delete(cacheKey);
     });
+
+    this.chargesInFlight.set(cacheKey, p);
+    return p;
   }
 
-  // Read-only OI Buildup & PCR endpoints
-  async fetchOIBuildup(symbol, expiryFormatted = '') {
+  // Read-only OI Buildup & PCR endpoints (60s cache, deduplicated)
+  async fetchOIBuildup(symbol, expiryFormatted = '', datatype = 'Long Built Up') {
     if (!this.isAuthenticated) return [];
-    const cacheKey = `${symbol}|${expiryFormatted}`;
+    const upperSym = String(symbol || '').toUpperCase();
+    const cacheKey = `${upperSym}|${expiryFormatted}|${datatype}`;
     const cached = this.oiCache.get(cacheKey);
     if (cached && (Date.now() - cached.ts) < 60000) return cached.data;
+    if (this.oiInFlight.has(cacheKey)) return this.oiInFlight.get(cacheKey);
 
-    return this.scheduleGreekCall(async () => {
-      try {
-        const res = await axios.post(
+    const p = (async () => {
+      const res = await this._requestWithRetry(
+        this.greekLimiter,
+        () => axios.post(
           `${this.baseUrl}/rest/secure/angelbroking/marketData/v1/OIBuildup`,
-          { expirytype: 'NEAR', datatype: 'Long Built Up' },
+          { expirytype: 'NEAR', datatype },
           { headers: this.getAuthHeaders(), timeout: 8000 }
-        );
-        if (res.data?.status && Array.isArray(res.data?.data)) {
-          this.oiCache.set(cacheKey, { ts: Date.now(), data: res.data.data });
-          return res.data.data;
-        }
-      } catch (err) {
-        console.warn('[AngelOne] OIBuildup error:', err.response?.data?.message || err.message);
+        ),
+        { label: 'OIBuildup', ensureAuth: false }
+      );
+      if (res?.data?.status && Array.isArray(res?.data?.data)) {
+        const rows = upperSym
+          ? res.data.data.filter(r => !r.tradingSymbol || String(r.tradingSymbol).toUpperCase().includes(upperSym))
+          : res.data.data;
+        const out = rows.length > 0 ? rows : res.data.data;
+        this.oiCache.set(cacheKey, { ts: Date.now(), data: out });
+        return out;
       }
       return cached?.data || [];
+    })().finally(() => {
+      this.oiInFlight.delete(cacheKey);
     });
+
+    this.oiInFlight.set(cacheKey, p);
+    return p;
   }
 
   async fetchPutCallRatio(symbol) {
     if (!this.isAuthenticated) return [];
-    const cached = this.pcrCache.get(symbol);
-    if (cached && (Date.now() - cached.ts) < 30000) return cached.data;
+    const upperSym = String(symbol || '').toUpperCase();
+    const cached = this.pcrCache.get(upperSym);
+    if (cached && (Date.now() - cached.ts) < 60000) return cached.data;
+    if (this.pcrInFlight.has(upperSym)) return this.pcrInFlight.get(upperSym);
 
-    return this.scheduleGreekCall(async () => {
-      try {
-        const res = await axios.get(
+    const p = (async () => {
+      const res = await this._requestWithRetry(
+        this.greekLimiter,
+        () => axios.get(
           `${this.baseUrl}/rest/secure/angelbroking/marketData/v1/putCallRatio`,
           { headers: this.getAuthHeaders(), timeout: 8000 }
-        );
-        if (res.data?.status && Array.isArray(res.data?.data)) {
-          this.pcrCache.set(symbol, { ts: Date.now(), data: res.data.data });
-          return res.data.data;
-        }
-      } catch (err) {
-        console.warn('[AngelOne] PutCallRatio error:', err.response?.data?.message || err.message);
+        ),
+        { label: 'PutCallRatio', ensureAuth: false }
+      );
+      if (res?.data?.status && Array.isArray(res?.data?.data)) {
+        this.pcrCache.set(upperSym, { ts: Date.now(), data: res.data.data });
+        return res.data.data;
       }
       return cached?.data || [];
+    })().finally(() => {
+      this.pcrInFlight.delete(upperSym);
     });
+
+    this.pcrInFlight.set(upperSym, p);
+    return p;
   }
 
-  // Read-only Historical Candle Data (getCandleData)
+  // Read-only Historical Candle Data (getCandleData: 3 req/sec, 5-min cache, deduplicated)
   async fetchHistoricalCandles(exchange, symbolToken, interval, fromDate, toDate) {
-    if (!this.isAuthenticated) await this.login();
-    if (!this.isAuthenticated) return null;
-
     const cacheKey = `candle|${exchange}|${symbolToken}|${interval}|${fromDate}|${toDate}`;
     const cached = this.candleCache.get(cacheKey);
     if (cached && (Date.now() - cached.ts) < 300000) return cached.data;
+    if (this.candleInFlight.has(cacheKey)) return this.candleInFlight.get(cacheKey);
 
-    return this.scheduleQuoteCall(async () => {
-      try {
-        const res = await axios.post(
+    const p = (async () => {
+      const res = await this._requestWithRetry(
+        this.candleLimiter,
+        () => axios.post(
           `${this.baseUrl}/rest/secure/angelbroking/historical/v1/getCandleData`,
           { exchange, symboltoken: String(symbolToken), interval, fromdate: fromDate, todate: toDate },
           { headers: this.getAuthHeaders(), timeout: 10000 }
-        );
-        if (res.data?.status && Array.isArray(res.data?.data)) {
-          const candles = res.data.data.map(c => ({
-            ts: String(c[0] || ''),
-            date: String(c[0] || '').split('T')[0],
-            open: Number(c[1]),
-            high: Number(c[2]),
-            low: Number(c[3]),
-            close: Number(c[4]),
-            volume: Number(c[5]) || 0
-          }));
-          this.candleCache.set(cacheKey, { ts: Date.now(), data: candles });
-          return candles;
-        }
-      } catch (err) {
-        console.warn('[AngelOne] HistoricalCandles error:', err.response?.data?.message || err.message);
+        ),
+        { label: 'HistoricalCandles' }
+      );
+      if (res?.data?.status && Array.isArray(res?.data?.data)) {
+        const candles = res.data.data.map(c => ({
+          ts: String(c[0] || ''),
+          date: String(c[0] || '').split('T')[0],
+          open: Number(c[1]),
+          high: Number(c[2]),
+          low: Number(c[3]),
+          close: Number(c[4]),
+          volume: Number(c[5]) || 0
+        }));
+        this.candleCache.set(cacheKey, { ts: Date.now(), data: candles });
+        return candles;
       }
-      return null;
+      return cached?.data || null;
+    })().finally(() => {
+      this.candleInFlight.delete(cacheKey);
     });
+
+    this.candleInFlight.set(cacheKey, p);
+    return p;
   }
 }
 

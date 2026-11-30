@@ -49,12 +49,40 @@
       headers.set('Authorization', `Bearer ${token}`);
     }
 
-    const res = await fetch(url, { ...options, headers });
+    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 20000;
+    const controller = !options.signal ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+    let res;
+    try {
+      res = await fetch(url, {
+        ...options,
+        headers,
+        signal: options.signal || controller.signal
+      });
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Request timed out. Please check your connection.');
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
     if (res.status === 401) {
       logout();
       throw new Error('Session expired');
     }
     return res;
+  }
+
+  async function safeJson(res) {
+    const text = await res.text();
+    try {
+      return text ? JSON.parse(text) : {};
+    } catch {
+      return { error: res.ok ? 'Invalid server response' : `Server error (${res.status})` };
+    }
   }
 
   // Protect main terminal page immediately before app scripts initialize
@@ -69,6 +97,7 @@
     saveSession,
     clearSession,
     logout,
-    authFetch
+    authFetch,
+    safeJson
   };
 })();
