@@ -191,9 +191,16 @@ class QuickChainDrawer {
     };
 
     const gOn = this.showGreeks;
-    const structKey = `${chainData.symbol}|${chainData.selectedExpiry}|${chainData.chain.length}|${gOn ? 1 : 0}`;
+    const spot = Number(chainData.spotPrice) || 0;
+    const spotInsertIdx = chainData.chain.findIndex(r => r.strike > spot);
+    const chgPct = Number(chainData.changePct) || 0;
+    const chgPts = spot > 0 ? ((spot * chgPct) / 100).toFixed(2) : '0.00';
+    const spotPill = `${spot.toLocaleString('en-IN')} | ${chgPct >= 0 ? '+' : ''}${chgPts} (${chgPct >= 0 ? '+' : ''}${chgPct}%)`;
+    const structKey = `${chainData.symbol}|${chainData.selectedExpiry}|${chainData.chain.length}|${gOn ? 1 : 0}|${spotInsertIdx}`;
 
     if (this.renderedKey === structKey) {
+      const spotPillEl = this.body.querySelector('.qc-spot-pill');
+      if (spotPillEl) spotPillEl.textContent = spotPill;
       chainData.chain.forEach(r => {
         const ceCell = this.body.querySelector(`.qc-price-cell[data-strike="${r.strike}"][data-type="CE"]`);
         const peCell = this.body.querySelector(`.qc-price-cell[data-strike="${r.strike}"][data-type="PE"]`);
@@ -220,9 +227,7 @@ class QuickChainDrawer {
 
     this.renderedKey = structKey;
     const prevScrollTop = this.body.querySelector('.qc-vertical-scroll')?.scrollTop ?? null;
-    const spot = Number(chainData.spotPrice) || 0;
     const maxOi = Math.max(1, ...chainData.chain.map(r => Math.max(r.ce.oi || 0, r.pe.oi || 0)));
-    const spotInsertIdx = chainData.chain.findIndex(r => r.strike > spot);
 
     const ceHead = `
       <div class="qc-col-head qc-ce-grid ${gOn ? 'with-greeks' : ''}">
@@ -243,9 +248,6 @@ class QuickChainDrawer {
 
     chainData.chain.forEach((r, idx) => {
       if (idx === spotInsertIdx) {
-        const chgPct = Number(chainData.changePct) || 0;
-        const chgPts = spot > 0 ? ((spot * chgPct) / 100).toFixed(2) : '0.00';
-        const spotPill = `${spot.toLocaleString('en-IN')} | ${chgPct >= 0 ? '+' : ''}${chgPts} (${chgPct >= 0 ? '+' : ''}${chgPct}%)`;
         ceRows += `<div class="qc-spot-gap"></div>`;
         peRows += `<div class="qc-spot-gap"></div>`;
         strikeRows += `<div class="qc-spot-divider"><span class="qc-spot-pill">${spotPill}</span></div>`;

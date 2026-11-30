@@ -425,7 +425,7 @@ class AngelOneService extends EventEmitter {
           const res = await axios.post(
             `${this.baseUrl}/rest/secure/angelbroking/market/v1/quote`,
             { mode: 'FULL', exchangeTokens },
-            { headers: this.getAuthHeaders(), timeout: 8000 }
+            { headers: this.getAuthHeaders(), timeout: 15000 }
           );
           if (res.data?.status && res.data?.data?.fetched) {
             return res.data.data.fetched;
@@ -436,7 +436,12 @@ class AngelOneService extends EventEmitter {
           return [];
         } catch (err) {
           const status = err.response?.status;
-          const isDnsOrNet = err.code === 'ENOTFOUND' || err.code === 'EAI_AGAIN' || err.code === 'ECONNRESET' || err.code === 'ETIMEDOUT';
+          const isDnsOrNet =
+            err.code === 'ENOTFOUND' ||
+            err.code === 'EAI_AGAIN' ||
+            err.code === 'ECONNRESET' ||
+            err.code === 'ETIMEDOUT' ||
+            err.code === 'ECONNABORTED';
           if (status === 401) {
             await this.login();
           }
@@ -446,7 +451,7 @@ class AngelOneService extends EventEmitter {
           } else if (!isDnsOrNet) {
             console.warn(`[AngelOne] Quote batch failed (${status || 'ERR'}):`, err.response?.data?.message || err.message);
           } else {
-            console.warn(`[AngelOne] Network/DNS unreachable (${err.code}); using cached/WS data.`);
+            console.warn(`[AngelOne] Network/timeout (${err.code}); using cached/WS data.`);
           }
         }
       }
@@ -471,7 +476,7 @@ class AngelOneService extends EventEmitter {
         const res = await axios.post(
           `${this.baseUrl}/rest/secure/angelbroking/marketData/v1/optionGreek`,
           { name: symbol.toUpperCase(), expirydate: cleanExpiry },
-          { headers: this.getAuthHeaders(), timeout: 8000 }
+          { headers: this.getAuthHeaders(), timeout: 12000 }
         );
         if (res.data?.status && Array.isArray(res.data?.data)) {
           this.greekCache.set(cacheKey, { ts: Date.now(), data: res.data.data });
