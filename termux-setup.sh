@@ -19,20 +19,25 @@ if ! command -v cloudflared >/dev/null 2>&1; then
   fi
 fi
 
-# 2. If an old $PREFIX/bin/startx exists, back it up so the bashrc function takes over cleanly
+# 2. If an old $PREFIX/bin/startx or $PREFIX/bin/stratx exists, back it up so the bashrc function takes over cleanly
 if [ -n "${PREFIX:-}" ] && [ -f "${PREFIX}/bin/startx" ]; then
   mv "${PREFIX}/bin/startx" "${PREFIX}/bin/startx.bak"
   echo "[StratX Setup] Backed up old ${PREFIX}/bin/startx to startx.bak"
 fi
+if [ -n "${PREFIX:-}" ] && [ -f "${PREFIX}/bin/stratx" ]; then
+  mv "${PREFIX}/bin/stratx" "${PREFIX}/bin/stratx.bak"
+  echo "[StratX Setup] Backed up old ${PREFIX}/bin/stratx to stratx.bak"
+fi
 
-# 3. Remove any previous StratX startx block or plain 'alias startx=' in ~/.bashrc
+# 3. Remove any previous StratX startx block or plain 'alias startx=' / 'alias stratx=' in ~/.bashrc
 touch "${BASHRC}"
 if grep -q "# >>> StratX startx >>>" "${BASHRC}"; then
   sed -i '/# >>> StratX startx >>>/,/# <<< StratX startx <<</d' "${BASHRC}"
 fi
 sed -i '/^alias startx=/d' "${BASHRC}"
+sed -i '/^alias stratx=/d' "${BASHRC}"
 
-# 4. Add fresh startx() function to ~/.bashrc
+# 4. Add fresh startx() and stratx() functions to ~/.bashrc
 cat << EOF >> "${BASHRC}"
 
 # >>> StratX startx >>>
@@ -51,9 +56,12 @@ startx() {
   done
   trap - INT TERM
 }
+stratx() {
+  startx "\$@"
+}
 # <<< StratX startx <<<
 EOF
-echo "[StratX Setup] Updated 'startx' in ${BASHRC}"
+echo "[StratX Setup] Updated 'startx' and 'stratx' in ${BASHRC}"
 
 # 5. Create Termux:Boot auto-start script
 mkdir -p "${BOOT_DIR}"
@@ -74,5 +82,5 @@ echo ""
 echo "[StratX Setup] Done!"
 echo "Next steps:"
 echo "  1. Reload shell: source ~/.bashrc"
-echo "  2. Start now:    startx"
+echo "  2. Start now:    stratx   (or startx)"
 echo "  3. (Optional) Install Termux:Boot & set Termux Battery to Unrestricted in Android Settings for reboot auto-start."
