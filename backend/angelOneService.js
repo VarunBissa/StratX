@@ -885,6 +885,14 @@ class AngelOneService extends EventEmitter {
             const tok = String(q.symbolToken);
             quoteByToken.set(tok, q);
             this.restQuoteCache.set(tok, { data: q, ts: Date.now() });
+            const qClose = Number(q.close);
+            const qLtp = Number(q.ltp);
+            const qNet = Number(q.netChange);
+            if (qClose > 0) {
+              this.prevCloseMap.set(tok, qClose);
+            } else if (qLtp > 0 && Number.isFinite(qNet) && qNet !== 0 && (qLtp - qNet) > 0) {
+              this.prevCloseMap.set(tok, parseFloat((qLtp - qNet).toFixed(2)));
+            }
           }
         });
       }
@@ -932,12 +940,17 @@ class AngelOneService extends EventEmitter {
       totalPeOi += peOi;
 
       const buildSide = (q, wsTick, g, type, contract) => {
+        const tokKey = contract?.token ? String(contract.token) : `${upperSym}_${strike}_${type}`;
         const ltp = Number(wsTick?.ltp ?? q?.ltp) || 0;
-        const close = Number(wsTick?.close ?? q?.close) || ltp;
+        const close =
+          (Number(wsTick?.close) > 0 ? Number(wsTick.close) : 0) ||
+          (Number(q?.close) > 0 ? Number(q.close) : 0) ||
+          (this.prevCloseMap.get(tokKey) || 0) ||
+          (Number(q?.netChange) && ltp > 0 ? Math.max(0.05, ltp - Number(q.netChange)) : 0) ||
+          ltp;
         const iv = Number(g?.impliedVolatility) || 14.5;
         const bs = computeFallbackGreeks(spot, strike, exactT, r, iv / 100, type);
         const oi = type === 'CE' ? ceOi : peOi;
-        const tokKey = contract?.token ? String(contract.token) : `${upperSym}_${strike}_${type}`;
         if (oi > 0 && !this.baselineOiMap.has(tokKey)) {
           this.baselineOiMap.set(tokKey, oi);
         }
