@@ -6,6 +6,7 @@ if (typeof dns.setDefaultResultOrder === 'function') {
   dns.setDefaultResultOrder('ipv4first');
 }
 const fs = require('fs');
+const https = require('https');
 const path = require('path');
 const speakeasy = require('speakeasy');
 const { SmartAPI, WebSocketV2 } = require('smartapi-javascript');
@@ -498,55 +499,81 @@ class AngelOneService extends EventEmitter {
 
     if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
+    let staleCache = null;
     if (fs.existsSync(SCRIP_CACHE_FILE)) {
       try {
         const stat = fs.statSync(SCRIP_CACHE_FILE);
-        if ((Date.now() - stat.mtimeMs) < TWELVE_HOURS) {
-          const cached = JSON.parse(fs.readFileSync(SCRIP_CACHE_FILE, 'utf8'));
-          if (Array.isArray(cached) && cached.length > 0) {
+        const cached = JSON.parse(fs.readFileSync(SCRIP_CACHE_FILE, 'utf8'));
+        if (Array.isArray(cached) && cached.length > 0) {
+          if ((Date.now() - stat.mtimeMs) < TWELVE_HOURS) {
             this.scripContracts = cached;
             this.scripLoadedAt = stat.mtimeMs;
             return this.scripContracts;
           }
+          staleCache = cached;
+          this.scripContracts = cached;
+          this.scripLoadedAt = stat.mtimeMs;
         }
       } catch (e) { /* re-download */ }
     }
 
-    try {
-      console.log('[AngelOne] Downloading OpenAPIScripMaster.json (daily cache)...');
-      const res = await axios.get(
-        'https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json',
-        { timeout: 30000 }
-      );
-      if (Array.isArray(res.data)) {
-        const filtered = res.data
-          .filter(item =>
-            (item.exch_seg === 'NFO' || item.exch_seg === 'BFO') &&
-            (item.instrumenttype === 'OPTIDX' || item.instrumenttype === 'OPTSTK') &&
-            SUPPORTED_SET.has(item.name)
-          )
-          .map(item => ({
-            token: item.token,
-            symbol: item.symbol,
-            name: item.name,
-            expiry: item.expiry,
-            strike: Math.round(Number(item.strike) / 100),
-            lotsize: Number(item.lotsize) || 1,
-            exch_seg: item.exch_seg,
-            optType: item.symbol.endsWith('CE') ? 'CE' : (item.symbol.endsWith('PE') ? 'PE' : '')
-          }))
-          .filter(c => c.optType === 'CE' || c.optType === 'PE');
-
-        fs.writeFileSync(SCRIP_CACHE_FILE, JSON.stringify(filtered), 'utf8');
-        this.scripContracts = filtered;
-        this.scripLoadedAt = Date.now();
-        console.log(`[AngelOne] Cached ${filtered.length} option contracts from Scrip Master.`);
-        return this.scripContracts;
-      }
-    } catch (err) {
-      console.warn('[AngelOne] Failed to download Scrip Master:', err.message);
+    if (this.scripInFlight) {
+      return staleCache || this.scripInFlight;
     }
-    return this.scripContracts || [];
+
+    this.scripInFlight = (async () => {
+      const controller = new AbortController();
+      const hardTimer = setTimeout(() => controller.abort(), 60000);
+      try {
+        console.log('[AngelOne] Downloading OpenAPIScripMaster.json (daily cache)...');
+        const res = await axios.get(
+          'https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json',
+          {
+            timeout: 60000,
+            signal: controller.signal,
+            httpsAgent: new https.Agent({ family: 4 }),
+            headers: { 'Accept-Encoding': 'gzip, deflate' }
+          }
+        );
+        if (Array.isArray(res.data)) {
+          const filtered = res.data
+            .filter(item =>
+              (item.exch_seg === 'NFO' || item.exch_seg === 'BFO') &&
+              (item.instrumenttype === 'OPTIDX' || item.instrumenttype === 'OPTSTK') &&
+              SUPPORTED_SET.has(item.name)
+            )
+            .map(item => ({
+              token: item.token,
+              symbol: item.symbol,
+              name: item.name,
+              expiry: item.expiry,
+              strike: Math.round(Number(item.strike) / 100),
+              lotsize: Number(item.lotsize) || 1,
+              exch_seg: item.exch_seg,
+              optType: item.symbol.endsWith('CE') ? 'CE' : (item.symbol.endsWith('PE') ? 'PE' : '')
+            }))
+            .filter(c => c.optType === 'CE' || c.optType === 'PE');
+
+          fs.writeFileSync(SCRIP_CACHE_FILE, JSON.stringify(filtered), 'utf8');
+          this.scripContracts = filtered;
+          this.scripLoadedAt = Date.now();
+          console.log(`[AngelOne] Cached ${filtered.length} option contracts from Scrip Master.`);
+          return this.scripContracts;
+        }
+      } catch (err) {
+        console.warn('[AngelOne] Failed to download Scrip Master:', err.message);
+      } finally {
+        clearTimeout(hardTimer);
+        this.scripInFlight = null;
+      }
+      return this.scripContracts || [];
+    })();
+
+    // If a slightly older cache exists on disk, return it immediately and refresh in background
+    if (staleCache) {
+      return staleCache;
+    }
+    return this.scripInFlight;
   }
 
   async getLiveUnderlyings() {
