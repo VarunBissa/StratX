@@ -7,7 +7,20 @@ const axios = require('axios');
 
 const PORT = Number(process.env.PORT || 3000);
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || process.env.TG_BOT_TOKEN || process.env.BOT_TOKEN || '';
-const CHAT_ID = process.env.TELEGRAM_CHAT_ID || process.env.TG_CHAT_ID || process.env.CHAT_ID || '';
+const CHAT_IDS = Array.from(new Set(
+  [
+    process.env.TELEGRAM_CHAT_ID,
+    process.env.TG_CHAT_ID,
+    process.env.CHAT_ID,
+    process.env.TELEGRAM_GROUP_ID,
+    process.env.TELEGRAM_GROUP_CHAT_ID,
+    process.env.GROUP_CHAT_ID
+  ]
+    .filter(Boolean)
+    .flatMap(v => String(v).split(','))
+    .map(s => s.trim())
+    .filter(Boolean)
+));
 
 let serverProc = null;
 let tunnelProc = null;
@@ -129,33 +142,37 @@ function getLocalNetworkUrls() {
 }
 
 async function sendTelegramLink(tunnelUrl, isReconnect = false) {
-  if (!BOT_TOKEN || !CHAT_ID) return;
-  const chatIds = String(CHAT_ID).split(',').map(s => s.trim()).filter(Boolean);
+  if (!BOT_TOKEN || CHAT_IDS.length === 0) return;
   const title = isReconnect ? '🔄 <b>StratX Terminal Reconnected</b>' : '🚀 <b>StratX Terminal is Live</b>';
   const localUrls = getLocalNetworkUrls();
   const localSection = localUrls.length > 0
     ? `\n🏠 <b>Local Network:</b>\n${localUrls.map(u => `• <a href="${u}">${u}</a>`).join('\n')}`
     : `\n🏠 <b>Local:</b> http://localhost:${PORT}`;
   const text = `${title}\n\n🔗 <b>Public Tunnel:</b>\n<a href="${tunnelUrl}">${tunnelUrl}</a>\n${localSection}`;
-  for (let i = 0; i < chatIds.length; i++) {
-    const id = chatIds[i];
+  for (let i = 0; i < CHAT_IDS.length; i++) {
+    let targetId = CHAT_IDS[i];
     if (i > 0) await sleep(1050); // Respect Telegram 1 msg/sec per-chat / burst pacing
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         await axios.post(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
-          chat_id: id,
+          chat_id: targetId,
           text,
           parse_mode: 'HTML',
           disable_web_page_preview: true
         }, { timeout: 10000 });
         break;
       } catch (err) {
+        const migratedId = err.response?.data?.parameters?.migrate_to_chat_id;
+        if (migratedId) {
+          targetId = String(migratedId);
+          continue;
+        }
         const retryAfterSec = Number(err.response?.data?.parameters?.retry_after);
         const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 3000;
         if (attempt < 3) {
           await sleep(waitMs);
         } else {
-          console.error(`[Telegram] Failed for chat ${id}:`, err.response?.data?.description || err.message);
+          console.error(`[Telegram] Failed for chat ${targetId}:`, err.response?.data?.description || err.message);
         }
       }
     }
