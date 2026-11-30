@@ -2681,6 +2681,12 @@ select.styled-select,
   padding: 3px 10px;
   border-radius: 999px;
 }
+.qc-spot-divider .qc-spot-pill {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
 .qc-action-bar {
   flex-shrink: 0;
   flex-direction: column;
@@ -3189,10 +3195,19 @@ select.styled-select,
 }
 .gd-strike-cell {
   text-align: center !important;
+  width: 110px;
   min-width: 110px;
+  max-width: 110px;
   background: var(--bg-card);
   border-left: 1px solid var(--border-subtle);
   border-right: 1px solid var(--border-subtle);
+}
+@media (max-width: 768px) {
+  .gd-strike-cell {
+    width: 92px;
+    min-width: 92px;
+    max-width: 92px;
+  }
 }
 .gd-strike-cell.atm {
   background: rgba(56, 139, 253, 0.16);
@@ -3214,6 +3229,22 @@ select.styled-select,
 .chain-spot-center-cell {
   position: relative;
   z-index: 4;
+  width: 110px;
+  min-width: 110px;
+  max-width: 110px;
+}
+.chain-spot-center-cell .qc-spot-pill {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+@media (max-width: 768px) {
+  .chain-spot-center-cell {
+    width: 92px;
+    min-width: 92px;
+    max-width: 92px;
+  }
 }
 
 @media (min-width: 1025px) {
