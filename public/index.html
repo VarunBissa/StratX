@@ -838,9 +838,12 @@
           </div>
           <div class="ledger-filters">
             <input type="month" id="ledgerMonthFilter" class="styled-input-sm" title="Filter by month">
+            <button type="button" id="btnAiReviewLedger" class="btn-sm">AI Trade Review</button>
             <button type="button" id="btnExportLedgerCsv" class="btn-sm">Export CSV</button>
           </div>
         </div>
+
+        <div id="ledgerAiReviewBox" style="display:none; margin-bottom:12px; padding:12px; border:1px solid var(--border-color); border-radius:8px; background:rgba(88,166,255,0.06); font-size:13px; line-height:1.5;"></div>
 
         <div class="ledger-summary-strip" id="ledgerSummaryStrip">
           <div>Total Trades: <strong id="ldgTotalTrades">0</strong></div>

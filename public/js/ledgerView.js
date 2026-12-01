@@ -19,6 +19,7 @@ class LedgerViewManager {
     const btnClose = document.getElementById('btnCloseLedgerModal');
     const monthFilter = document.getElementById('ledgerMonthFilter');
     const btnExport = document.getElementById('btnExportLedgerCsv');
+    const btnAiReview = document.getElementById('btnAiReviewLedger');
 
     const openModal = async () => {
       const settingsModal = document.getElementById('settingsModal');
@@ -48,6 +49,10 @@ class LedgerViewManager {
 
     if (btnExport) {
       btnExport.addEventListener('click', () => this.exportCsv());
+    }
+
+    if (btnAiReview) {
+      btnAiReview.addEventListener('click', () => this.runAiReview());
     }
   }
 
@@ -207,5 +212,34 @@ class LedgerViewManager {
     a.download = `stratx-paper-ledger-${new Date().toISOString().split('T')[0]}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  async runAiReview() {
+    const box = document.getElementById('ledgerAiReviewBox');
+    const btn = document.getElementById('btnAiReviewLedger');
+    if (!box) return;
+
+    const month = document.getElementById('ledgerMonthFilter')?.value || '';
+    box.style.display = 'block';
+    box.innerHTML = '<em>AlphaQuant is analyzing your closed paper trades...</em>';
+    if (btn) btn.disabled = true;
+
+    try {
+      const res = await StratXAuth.authFetch('/api/ai/review-ledger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ month: month || undefined })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to analyze ledger');
+      const html = window.app?.aiAgent?.formatMarkdown
+        ? window.app.aiAgent.formatMarkdown(data.review)
+        : (data.review || '').replace(/\n/g, '<br>');
+      box.innerHTML = `<div style="margin-bottom:6px; font-weight:600; color:var(--accent-color, #58a6ff);">AlphaQuant Trade Review (${data.modelUsed || 'AI'})</div>${html}`;
+    } catch (err) {
+      box.innerHTML = `<span class="text-danger">Review error: ${err.message}</span>`;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 }

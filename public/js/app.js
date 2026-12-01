@@ -1112,6 +1112,20 @@ class OptionAnalyzerApp {
 
   // Get current state snapshot for the AI agent context
   getCurrentStateSummary() {
+    const chainRows = Array.isArray(this.chainData?.chain) ? this.chainData.chain : [];
+    const atmRow = chainRows.find(r => Number(r.strike) === Number(this.chainData?.atmStrike));
+    const atmIv = atmRow
+      ? Number((((Number(atmRow.ce?.iv ?? atmRow.callIV) || 0) + (Number(atmRow.pe?.iv ?? atmRow.putIV) || 0)) / 2).toFixed(2))
+      : null;
+    const topCallStrikes = [...chainRows]
+      .sort((a, b) => (Number(b.ce?.oi ?? b.callOI) || 0) - (Number(a.ce?.oi ?? a.callOI) || 0))
+      .slice(0, 3)
+      .map(r => ({ strike: r.strike, callOI: r.ce?.oi ?? r.callOI ?? 0 }));
+    const topPutStrikes = [...chainRows]
+      .sort((a, b) => (Number(b.pe?.oi ?? b.putOI) || 0) - (Number(a.pe?.oi ?? a.putOI) || 0))
+      .slice(0, 3)
+      .map(r => ({ strike: r.strike, putOI: r.pe?.oi ?? r.putOI ?? 0 }));
+
     return {
       underlying: this.currentUnderlying,
       spotPrice: this.spotPrice,
@@ -1125,12 +1139,76 @@ class OptionAnalyzerApp {
       })),
       maxProfit: document.getElementById('kpiMaxProfit')?.textContent,
       maxLoss: document.getElementById('kpiMaxLoss')?.textContent,
-      pop: document.getElementById('kpiPop')?.textContent
+      pop: document.getElementById('kpiPop')?.textContent,
+      greeks: {
+        netDelta: document.getElementById('netDeltaVal')?.textContent || null,
+        netGamma: document.getElementById('netGammaVal')?.textContent || null,
+        netTheta: document.getElementById('netThetaVal')?.textContent || null,
+        netVega: document.getElementById('netVegaVal')?.textContent || null
+      },
+      market: {
+        pcr: this.chainData?.pcr ?? null,
+        maxPain: this.chainData?.maxPainStrike ?? this.chainData?.maxPain ?? null,
+        atmStrike: this.chainData?.atmStrike ?? null,
+        atmIv,
+        topCallStrikes,
+        topPutStrikes
+      },
+      paper: this.paperTrading ? {
+        availableFund: this.paperTrading.status?.availableFund ?? null,
+        unrealizedPnl: this.paperTrading.status?.unrealizedPnl ?? null,
+        positions: (this.paperTrading.positions || []).map(p => ({
+          id: p.id,
+          symbol: p.symbol,
+          action: p.action,
+          optionType: p.optionType,
+          strike: p.strike,
+          lots: p.lots,
+          unrealizedPnl: p.unrealizedPnl
+        }))
+      } : null
     };
   }
 
+  // Execute one or more function calls dispatched by the AI Copilot Agent sequentially
+  async executeAgentActions(actions) {
+    if (!Array.isArray(actions)) return;
+    for (const act of actions) {
+      await this.executeAgentAction(act);
+    }
+  }
+
+  // Load a proposed strategy from the in-chat Strategy Card into Payoff Analysis
+  async loadProposedStrategy(legs, symbol) {
+    if (symbol && symbol.toUpperCase() !== this.currentUnderlying) {
+      await this.selectUnderlying(symbol);
+    }
+    this.legs = (legs || []).map((l, idx) => ({
+      id: l.id || `leg_${Date.now()}_${idx}`,
+      action: l.action,
+      optionType: l.optionType,
+      strike: Number(l.strike),
+      expiry: l.expiry || this.currentExpiry,
+      lots: Number(l.lots) || 1,
+      price: Number(l.price) || 0,
+      iv: Number(l.iv) || 14.5
+    }));
+    this.recalculateStrategy();
+    const payoffTab = document.querySelector('.tab-btn[data-tab="tab-payoff"]');
+    if (payoffTab) payoffTab.click();
+    this.showToast(`Loaded ${this.legs.length}-leg strategy into Payoff Analysis`, 'success');
+  }
+
+  // Load into Payoff Analysis AND execute as a virtual paper trade basket
+  async executeProposedStrategy(legs, symbol) {
+    await this.loadProposedStrategy(legs, symbol);
+    if (this.paperTrading) {
+      await this.paperTrading.executeCurrentBasket();
+    }
+  }
+
   // Execute function calls dispatched by the AI Copilot Agent
-  executeAgentAction(action) {
+  async executeAgentAction(action) {
     if (!action || !action.name) return;
     const params = action.parameters || {};
 
@@ -1138,8 +1216,23 @@ class OptionAnalyzerApp {
       case 'build_strategy': {
         const stratKey = (params.strategyName || '').toLowerCase().replace(/\s+/g, '_');
         if (params.underlying && params.underlying.toUpperCase() !== this.currentUnderlying) {
-          this.selectUnderlying(params.underlying);
+          await this.selectUnderlying(params.underlying);
         }
+        this.applyStrategyTemplate(stratKey);
+        break;
+      }
+
+      case 'recommend_strategy': {
+        if (params.underlying && params.underlying.toUpperCase() !== this.currentUnderlying) {
+          await this.selectUnderlying(params.underlying);
+        }
+        const outlookMap = {
+          bullish: 'bull_call_spread',
+          bearish: 'bear_put_spread',
+          rangebound: 'iron_condor',
+          volatile: 'long_straddle'
+        };
+        const stratKey = outlookMap[(params.outlook || 'rangebound').toLowerCase()] || 'iron_condor';
         this.applyStrategyTemplate(stratKey);
         break;
       }
@@ -1168,7 +1261,7 @@ class OptionAnalyzerApp {
 
       case 'change_underlying': {
         if (params.symbol) {
-          this.selectUnderlying(params.symbol);
+          await this.selectUnderlying(params.symbol);
         }
         break;
       }
@@ -1191,14 +1284,19 @@ class OptionAnalyzerApp {
       case 'place_paper_trade': {
         if (!this.paperTrading) break;
         if (params.executeCurrentBasket) {
-          this.paperTrading.executeCurrentBasket();
+          await this.paperTrading.executeCurrentBasket();
         } else if (params.strike) {
-          this.paperTrading.placeSingleOrder({
+          const row = this.chainData?.chain?.find(r => Number(r.strike) === Number(params.strike));
+          const optType = params.optionType || 'CE';
+          const livePrice = row
+            ? (optType === 'PE' ? Number(row.pe?.ltp ?? row.putLTP) : Number(row.ce?.ltp ?? row.callLTP))
+            : 0;
+          await this.paperTrading.placeSingleOrder({
             action: params.action || 'BUY',
-            optionType: params.optionType || 'CE',
+            optionType: optType,
             strike: params.strike,
             lots: params.lots || 1,
-            price: 100
+            price: livePrice > 0 ? livePrice : 100
           });
         }
         break;
@@ -1247,6 +1345,119 @@ class OptionAnalyzerApp {
             symbol: params.symbol || this.currentUnderlying,
             strategy: params.strategy || 'iron_condor'
           });
+        }
+        break;
+      }
+
+      case 'create_alert': {
+        if (!params.type || params.value === undefined) break;
+        try {
+          const res = await StratXAuth.authFetch('/api/alerts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              symbol: (params.symbol || this.currentUnderlying || 'NIFTY').toUpperCase(),
+              type: params.type,
+              value: Number(params.value),
+              note: params.note || 'Created by AlphaQuant AI'
+            })
+          });
+          if (res.ok) {
+            if (this.alertManager) await this.alertManager.fetchAlerts();
+            this.showToast(`AI Alert set: ${params.type.replace(/_/g, ' ')} ${params.value}`, 'success');
+          }
+        } catch (err) {
+          console.warn('AI create_alert failed:', err);
+        }
+        break;
+      }
+
+      case 'hedge_delta': {
+        const currentDelta = parseFloat(document.getElementById('netDeltaVal')?.textContent || '0') || 0;
+        const targetDelta = Number(params.targetDelta) || 0;
+        const deltaGap = targetDelta - currentDelta;
+        if (Math.abs(deltaGap) < 0.05) {
+          this.showToast('Portfolio is already near delta-neutral', 'info');
+          break;
+        }
+        const atmStrike = this.chainData?.atmStrike || Math.round(this.spotPrice / 50) * 50;
+        const row = this.chainData?.chain?.find(r => Number(r.strike) === Number(atmStrike));
+        const needPositiveDelta = deltaGap > 0;
+        const optionType = needPositiveDelta ? 'CE' : 'PE';
+        const price = row ? Number(optionType === 'CE' ? (row.ce?.ltp ?? row.callLTP) : (row.pe?.ltp ?? row.putLTP)) : undefined;
+        const lots = Math.max(1, Math.round(Math.abs(deltaGap) / 0.5));
+        this.addLeg({
+          action: 'BUY',
+          optionType,
+          strike: atmStrike,
+          expiry: this.currentExpiry,
+          lots,
+          price
+        });
+        this.showToast(`Added ${lots} lot(s) BUY ${atmStrike} ${optionType} to hedge Delta`, 'success');
+        break;
+      }
+
+      case 'roll_position': {
+        if (!this.paperTrading || !params.targetStrike) break;
+        const match = this.paperTrading.positions.find(p =>
+          (!params.strike || Number(p.strike) === Number(params.strike)) &&
+          (!params.optionType || p.optionType === params.optionType)
+        );
+        if (!match) {
+          this.showToast('No matching open paper position found to roll', 'error');
+          break;
+        }
+        try {
+          const res = await StratXAuth.authFetch(`/api/paper/positions/${encodeURIComponent(match.id)}/roll`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              targetStrike: Number(params.targetStrike),
+              targetExpiry: params.targetExpiry || match.expiry
+            })
+          });
+          if (res.ok) {
+            await this.paperTrading.refreshAll();
+            this.showToast(`Rolled ${match.strike} ${match.optionType} to ${params.targetStrike}`, 'success');
+          }
+        } catch (err) {
+          console.warn('AI roll_position failed:', err);
+        }
+        break;
+      }
+
+      case 'set_position_risk': {
+        if (!this.paperTrading || !this.paperTrading.positions?.length) {
+          this.showToast('No open paper positions to apply risk rules to', 'info');
+          break;
+        }
+        const targets = params.applyToAll
+          ? this.paperTrading.positions
+          : this.paperTrading.positions.filter(p =>
+            (!params.strike || Number(p.strike) === Number(params.strike)) &&
+            (!params.optionType || p.optionType === params.optionType)
+          );
+        let updatedCount = 0;
+        for (const pos of targets) {
+          try {
+            const res = await StratXAuth.authFetch(`/api/paper/positions/${encodeURIComponent(pos.id)}/risk-config`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                stopLoss: params.stopLoss !== undefined ? Number(params.stopLoss) : pos.stopLoss,
+                target: params.target !== undefined ? Number(params.target) : pos.target,
+                trailingSl: params.trailingSl !== undefined ? Number(params.trailingSl) : pos.trailingSl
+              })
+            });
+            if (res.ok) updatedCount++;
+          } catch (err) {
+            console.warn('AI set_position_risk failed:', err);
+          }
+        }
+        if (updatedCount > 0) {
+          await this.paperTrading.refreshAll();
+          this.showToast(`Updated SL/Target on ${updatedCount} paper position(s)`, 'success');
         }
         break;
       }

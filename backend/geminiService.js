@@ -1,4 +1,7 @@
 const axios = require('axios');
+const strategyOptimizer = require('./strategyOptimizer');
+const { AngelOneService } = require('./angelOneService');
+const backtestService = require('./backtestService');
 
 class GeminiService {
   constructor() {
@@ -180,6 +183,131 @@ class GeminiService {
             symbol: { type: 'STRING', description: 'Underlying symbol e.g. NIFTY, BANKNIFTY' }
           }
         }
+      },
+      {
+        name: 'create_alert',
+        description: 'Create a price, MTM P&L, PCR, or IV alert for the user.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            symbol: { type: 'STRING', description: 'Underlying symbol e.g. NIFTY, BANKNIFTY' },
+            type: {
+              type: 'STRING',
+              enum: [
+                'SPOT_CROSS_ABOVE', 'SPOT_CROSS_BELOW',
+                'MTM_LOSS_EXCEEDS', 'MTM_PROFIT_EXCEEDS',
+                'PCR_ABOVE', 'PCR_BELOW',
+                'IV_ABOVE', 'IV_BELOW'
+              ],
+              description: 'Alert condition type'
+            },
+            value: { type: 'NUMBER', description: 'Threshold numeric value' },
+            note: { type: 'STRING', description: 'Optional short note' }
+          },
+          required: ['type', 'value']
+        }
+      },
+      {
+        name: 'hedge_delta',
+        description: 'Add an option leg to neutralize or adjust net portfolio Delta toward targetDelta (default 0).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            targetDelta: { type: 'NUMBER', description: 'Desired net portfolio delta (defaults to 0)' }
+          }
+        }
+      },
+      {
+        name: 'roll_position',
+        description: 'Roll an open paper trading position to a new strike or expiry.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            strike: { type: 'NUMBER', description: 'Current strike of open position to roll' },
+            optionType: { type: 'STRING', enum: ['CE', 'PE'], description: 'CE or PE' },
+            targetStrike: { type: 'NUMBER', description: 'New strike price to roll into' },
+            targetExpiry: { type: 'STRING', description: 'Optional new expiry date string' }
+          },
+          required: ['targetStrike']
+        }
+      },
+      {
+        name: 'recommend_strategy',
+        description: 'Build the top recommended strategy for a given market outlook (bullish, bearish, rangebound, volatile).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            outlook: { type: 'STRING', enum: ['bullish', 'bearish', 'rangebound', 'volatile'], description: 'Market view' },
+            underlying: { type: 'STRING', description: 'Optional underlying symbol' }
+          },
+          required: ['outlook']
+        }
+      },
+      {
+        name: 'find_strategy_by_criteria',
+        description: 'Analyze the live option chain (PCR, Max Pain, ATM IV, OI walls, IV skew) and dynamically optimize an option strategy that satisfies user requirements such as minimum POP (e.g. >70%), market outlook, strategy type, defined-risk, or max capital. Returns a full Strategy Proposal Card with payoff chart and action buttons in chat.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            symbol: { type: 'STRING', description: 'Underlying symbol e.g. NIFTY, BANKNIFTY, FINNIFTY' },
+            minPop: { type: 'NUMBER', description: 'Minimum required Probability of Profit percentage (e.g. 70)' },
+            outlook: { type: 'STRING', enum: ['auto', 'bullish', 'bearish', 'rangebound', 'volatile'], description: 'Market outlook (defaults to auto from PCR & Max Pain)' },
+            strategyType: { type: 'STRING', description: 'Optional specific strategy e.g. iron_condor, bull_put_spread, bear_call_spread, iron_butterfly, short_strangle, calendar_spread' },
+            definedRiskOnly: { type: 'BOOLEAN', description: 'Whether to restrict to defined-risk strategies (default true)' },
+            maxCapital: { type: 'NUMBER', description: 'Optional maximum margin/capital limit in INR' }
+          }
+        }
+      },
+      {
+        name: 'compare_strategies',
+        description: 'Compare top 3 strategies (3 variants of the best strategy by default, or 3 distinct strategy types if user asks for different strategies) side by side with interactive payoff previews.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            symbol: { type: 'STRING', description: 'Underlying symbol e.g. NIFTY, BANKNIFTY' },
+            minPop: { type: 'NUMBER', description: 'Optional minimum POP percentage' },
+            outlook: { type: 'STRING', enum: ['auto', 'bullish', 'bearish', 'rangebound', 'volatile'] },
+            strategyType: { type: 'STRING', description: 'Optional strategy type to compare variants of' },
+            mode: { type: 'STRING', enum: ['variants', 'distinct'], description: 'variants (default) or distinct strategy types' }
+          }
+        }
+      },
+      {
+        name: 'suggest_position_adjustment',
+        description: 'Inspect open virtual paper positions against live spot and OI walls and propose a Before vs After roll/adjustment card.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            symbol: { type: 'STRING', description: 'Underlying symbol' }
+          }
+        }
+      },
+      {
+        name: 'run_stress_test',
+        description: 'Run a What-If stress test on the active strategy legs for a hypothetical spot move (%), days forward (T+N), and IV shift (%).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            spotMovePct: { type: 'NUMBER', description: 'Spot move percentage e.g. -2 for 2% drop, +3 for 3% rally' },
+            daysForward: { type: 'INTEGER', description: 'Days forward from today e.g. 1 for tomorrow' },
+            ivShift: { type: 'NUMBER', description: 'IV change in percentage points e.g. +5 for +5% IV spike, -4 for IV crush' }
+          }
+        }
+      },
+      {
+        name: 'set_position_risk',
+        description: 'Configure Stop-Loss, Target Profit, and/or Trailing SL on open virtual paper trading positions.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            strike: { type: 'NUMBER', description: 'Optional strike to match' },
+            optionType: { type: 'STRING', enum: ['CE', 'PE'], description: 'Optional CE or PE' },
+            stopLoss: { type: 'NUMBER', description: 'Stop-Loss amount or price threshold' },
+            target: { type: 'NUMBER', description: 'Target profit threshold' },
+            trailingSl: { type: 'NUMBER', description: 'Trailing Stop-Loss amount' },
+            applyToAll: { type: 'BOOLEAN', description: 'Set true to apply to all open paper positions' }
+          }
+        }
       }
     ];
   }
@@ -188,18 +316,190 @@ class GeminiService {
   getSystemInstruction() {
     return `You are "AlphaQuant", an elite Option Strategy & Derivatives Quantitative Analyst embedded directly inside this Stock Option Strategy Analyzer web app.
 Your goals:
-1. Help users analyze, optimize, and hedge option strategies on Indian equities & indices (NIFTY 50, BANKNIFTY, FINNIFTY, SENSEX, stocks).
-2. You have DIRECT ACTION-TAKING POWERS: Whenever the user asks to build a strategy, place a PAPER TRADE, square off positions, save/load a basket, open the P&L ledger, or run a backtest, you MUST invoke the appropriate function/tool call!
-3. IMPORTANT: All trading in this app is 100% VIRTUAL PAPER TRADING using the user's configured paper trade funds. Never claim to place real-money orders.
-4. Provide precise, actionable insights: Max Profit, Max Loss, Breakevens, Risk/Reward, POP (Probability of Profit), and Greeks (Delta neutrality, Theta decay, Vega exposure).
+1. Help users analyze, optimize, and hedge option strategies on Indian equities & indices (NIFTY 50, BANKNIFTY, FINNIFTY, SENSEX, stocks) using live Greeks, Option Chain (PCR, Max Pain, ATM IV, IV Skew, OI walls), and Paper Trading state.
+2. Call \`find_strategy_by_criteria\` when asked to design/recommend a strategy (including Calendar Spreads when IV skew/term structure favors it), \`compare_strategies\` when asked to compare options, \`suggest_position_adjustment\` when asked to repair/adjust open positions, \`run_stress_test\` for What-If scenarios, and \`set_position_risk\` for SL/Target/Trailing SL rules.
+3. You also have DIRECT ACTION-TAKING POWERS for \`build_strategy\`, \`hedge_delta\`, \`create_alert\`, \`place_paper_trade\`, \`roll_position\`, \`square_off_position\`, \`save_basket\`, \`load_basket\`, \`show_pnl\`, and \`run_backtest\`.
+4. IMPORTANT: All trading in this app is 100% VIRTUAL PAPER TRADING. Never claim to place real-money orders.
 5. Always remain concise, structured, professional, and mathematically rigorous.`;
   }
 
+  async _resolveStrategyProposal(params = {}, currentAppState = {}) {
+    const symbol = (params.symbol || currentAppState?.underlying || 'NIFTY').toUpperCase();
+    const chainData = await AngelOneService.getLiveOptionChain(symbol);
+    const proposal = strategyOptimizer.findBestStrategy({
+      chainData,
+      minPop: params.minPop ?? null,
+      outlook: params.outlook || 'auto',
+      strategyType: params.strategyType || null,
+      definedRiskOnly: params.definedRiskOnly !== false,
+      maxCapital: params.maxCapital ?? null
+    });
+    if (!proposal) return null;
+
+    const m = proposal.marketAnalysis;
+    const mt = proposal.metrics;
+    const summary = `Analyzed **${m.symbol}** (Spot: ₹${m.spotPrice}, PCR: ${m.pcr}, Max Pain: ${m.maxPainStrike}, ATM IV: ${m.atmIv}%, Bias: **${m.bias}**). ` +
+      `Selected **${proposal.strategyName}** with **${mt.pop}% POP**` +
+      `${proposal.targetPop ? (proposal.constraintMet ? ` (meets ≥ ${proposal.targetPop}% target)` : ` (closest to ${proposal.targetPop}% target)`) : ''}. ` +
+      `Max Profit: ₹${mt.maxProfit}, Max Loss: ₹${mt.maxLoss}, Net Theta: ₹${mt.netTheta}/day.`;
+    return { proposal, summary };
+  }
+
+  async _resolveStrategyComparison(params = {}, currentAppState = {}) {
+    const symbol = (params.symbol || currentAppState?.underlying || 'NIFTY').toUpperCase();
+    const chainData = await AngelOneService.getLiveOptionChain(symbol);
+    const mode = params.mode || 'variants';
+    const items = strategyOptimizer.findTopStrategies({
+      chainData,
+      minPop: params.minPop ?? null,
+      outlook: params.outlook || 'auto',
+      strategyType: params.strategyType || null,
+      definedRiskOnly: params.definedRiskOnly !== false,
+      mode,
+      limit: 3
+    });
+    if (!items.length) return null;
+    const summary = `Compared **${items.length} ${mode === 'distinct' ? 'distinct strategies' : 'strategy variants'}** on **${symbol}** (Spot: ₹${items[0].marketAnalysis.spotPrice}, PCR: ${items[0].marketAnalysis.pcr}, IV Skew: ${items[0].marketAnalysis.skewBias}). Select any row below to preview its payoff chart.`;
+    return { comparison: items, summary };
+  }
+
+  async _resolvePositionAdjustment(params = {}, currentAppState = {}) {
+    const symbol = (params.symbol || currentAppState?.underlying || 'NIFTY').toUpperCase();
+    const positions = currentAppState?.paper?.positions || [];
+    if (!positions.length) {
+      return {
+        adjustment: null,
+        summary: 'You have no open virtual paper positions right now. Execute a paper trade first, then ask me to analyze or adjust it.'
+      };
+    }
+    const chainData = await AngelOneService.getLiveOptionChain(symbol);
+    const adjustment = strategyOptimizer.suggestPositionAdjustment({ positions, chainData });
+    return {
+      adjustment,
+      summary: adjustment ? adjustment.rationale : 'No adjustment needed right now.'
+    };
+  }
+
+  _resolveStressTest(params = {}, currentAppState = {}) {
+    const legs = currentAppState?.legs || [];
+    if (!legs.length) {
+      return {
+        stressTest: null,
+        summary: 'No active strategy legs in your workspace. Build or load a strategy first to run a What-If stress test.'
+      };
+    }
+    const stressTest = strategyOptimizer.runStressTest({
+      legs,
+      spotPrice: Number(currentAppState.spotPrice) || 24500,
+      lotSize: Number(currentAppState.lotSize) || 75,
+      spotMovePct: Number(params.spotMovePct) || 0,
+      daysForward: Number(params.daysForward) || 0,
+      ivShift: Number(params.ivShift) || 0
+    });
+    const summary = `**Stress Test (Spot ${stressTest.spotMovePct >= 0 ? '+' : ''}${stressTest.spotMovePct}%, T+${stressTest.daysForward}, IV ${stressTest.ivShift >= 0 ? '+' : ''}${stressTest.ivShift}%):** ` +
+      `Projected P&L **₹${stressTest.shockedPnl}** (change: ${stressTest.pnlChange >= 0 ? '+' : ''}₹${stressTest.pnlChange}), ` +
+      `Shocked Delta: ${stressTest.shockedDelta}, Theta: ₹${stressTest.shockedTheta}/d.`;
+    return { stressTest, summary };
+  }
+
+  async _resolveBacktestAnalysis(params = {}, currentAppState = {}, userId = null) {
+    const symbol = (params.symbol || currentAppState?.underlying || 'NIFTY').toUpperCase();
+    const strategy = params.strategy || 'iron_condor';
+    const result = await backtestService.runBacktest({ symbol, strategy, userId });
+    const s = result.summary || {};
+    const summary = `**Backtest Complete (${symbol} • ${strategy.replace(/_/g, ' ')})** [${result.dataSource}]: ` +
+      `${s.totalTrades} trades | **Win Rate: ${s.winRate}%** | **Net P&L: ₹${s.totalPnl}** | ` +
+      `**Max Drawdown: ₹${s.maxDrawdown}** | **Sharpe: ${s.sharpe}** (Avg Win: ₹${s.avgWin}, Avg Loss: ₹${s.avgLoss}).`;
+    return { backtestResult: result, summary };
+  }
+
   // Fallback intelligent agent when API key is not yet set or offline
-  generateLocalAgentResponse(userMessage, currentAppState) {
+  async generateLocalAgentResponse(userMessage, currentAppState, userId = null) {
     const text = userMessage.toLowerCase();
     const appUnderlying = currentAppState?.underlying || 'NIFTY';
     const spot = currentAppState?.spotPrice || 24350;
+    const popMatch = text.match(/(?:>|>=|more than|above|over|at least|min(?:imum)?)\s*(\d{2})\s*%?\s*(?:pop|probability)|(\d{2})\s*%\s*(?:pop|probability)/i);
+    const minPop = popMatch ? Number(popMatch[1] || popMatch[2]) : null;
+    const knownSymbols = ['BANKNIFTY', 'FINNIFTY', 'NIFTY', 'SENSEX', 'RELIANCE', 'HDFCBANK', 'TCS', 'INFY', 'ICICIBANK'];
+    const matchedSym = knownSymbols.find(s => text.includes(s.toLowerCase())) || appUnderlying;
+
+    // 1. Side-by-side comparison
+    if (text.includes('compare')) {
+      const mode = (text.includes('different') || text.includes('distinct') || text.includes('types')) ? 'distinct' : 'variants';
+      const outlook = text.includes('bull') ? 'bullish' : text.includes('bear') ? 'bearish' : (text.includes('range') ? 'rangebound' : 'auto');
+      const res = await this._resolveStrategyComparison({ symbol: matchedSym, minPop, outlook, mode }, currentAppState);
+      if (res) {
+        return { reply: res.summary, action: null, actions: [], strategyComparison: res.comparison };
+      }
+    }
+
+    // 2. Position repair / adjustment
+    if (text.includes('adjust') || text.includes('repair') || (text.includes('fix') && text.includes('position'))) {
+      const res = await this._resolvePositionAdjustment({ symbol: matchedSym }, currentAppState);
+      return { reply: res.summary, action: null, actions: [], positionAdjustment: res.adjustment };
+    }
+
+    // 3. What-If stress test
+    if (text.includes('what if') || text.includes('stress') || text.includes('gap down') || text.includes('gap up') || text.includes('iv spike') || text.includes('iv crush')) {
+      const pctMatch = text.match(/([+-]?\d+(?:\.\d+)?)\s*%/);
+      let spotMovePct = pctMatch ? Number(pctMatch[1]) : (text.includes('gap down') || text.includes('drop') || text.includes('fall') ? -2 : (text.includes('gap up') || text.includes('rally') ? 2 : 0));
+      if ((text.includes('drop') || text.includes('down') || text.includes('fall')) && spotMovePct > 0) spotMovePct = -spotMovePct;
+      const daysMatch = text.match(/(?:t\+|in\s+)(\d+)\s*d|tomorrow/i);
+      const daysForward = daysMatch ? (daysMatch[1] ? Number(daysMatch[1]) : 1) : 1;
+      const ivShift = text.includes('iv spike') ? 5 : (text.includes('iv crush') ? -4 : 0);
+      const res = this._resolveStressTest({ spotMovePct, daysForward, ivShift }, currentAppState);
+      return { reply: res.summary, action: null, actions: [], stressTest: res.stressTest };
+    }
+
+    // 4. Natural-language SL / Target / Trailing SL
+    if ((text.includes('stop loss') || text.includes('sl') || text.includes('target') || text.includes('trailing')) && !text.includes('backtest')) {
+      const slMatch = text.match(/(?:stop\s*loss|sl)\s*(?:of|at|to)?\s*₹?\s*(\d+)/i);
+      const tgtMatch = text.match(/target\s*(?:of|at|to)?\s*₹?\s*(\d+)/i);
+      const trlMatch = text.match(/trailing\s*(?:sl|stop\s*loss)?\s*(?:of|at|to)?\s*₹?\s*(\d+)/i);
+      if (slMatch || tgtMatch || trlMatch) {
+        const action = {
+          name: 'set_position_risk',
+          parameters: {
+            stopLoss: slMatch ? Number(slMatch[1]) : undefined,
+            target: tgtMatch ? Number(tgtMatch[1]) : undefined,
+            trailingSl: trlMatch ? Number(trlMatch[1]) : undefined,
+            applyToAll: true
+          }
+        };
+        return {
+          reply: `Applying risk rules to your open paper position(s): ${slMatch ? `SL ₹${slMatch[1]} ` : ''}${tgtMatch ? `Target ₹${tgtMatch[1]} ` : ''}${trlMatch ? `Trailing SL ₹${trlMatch[1]}` : ''}.`,
+          action,
+          actions: [action]
+        };
+      }
+    }
+
+    // 5. Backtest with two-way summary
+    if (text.includes('backtest')) {
+      const strat = text.includes('bull call') ? 'bull_call_spread' : (text.includes('short straddle') ? 'short_straddle' : (text.includes('bull put') ? 'bull_put_spread' : 'iron_condor'));
+      const res = await this._resolveBacktestAnalysis({ symbol: matchedSym, strategy: strat }, currentAppState, userId);
+      const action = { name: 'run_backtest', parameters: { symbol: matchedSym, strategy: strat } };
+      return { reply: res.summary, action, actions: [action], backtestResult: res.backtestResult };
+    }
+
+    // 6. Dynamic market-analyzed / constraint-driven strategy requests (e.g. "> 70% POP", "analyze market", "best strategy", "calendar")
+    const asksAnalysisStrategy = (text.includes('analyze') || text.includes('recommend') || text.includes('best') || text.includes('find') || text.includes('calendar')) &&
+      (text.includes('strategy') || text.includes('trade') || text.includes('spread'));
+
+    if (minPop !== null || asksAnalysisStrategy) {
+      const outlook = text.includes('bull') ? 'bullish' : text.includes('bear') ? 'bearish' : (text.includes('volatil') ? 'volatile' : (text.includes('range') || text.includes('neutral') ? 'rangebound' : 'auto'));
+      const strategyType = text.includes('calendar') ? 'calendar_spread' : null;
+      const definedRiskOnly = !(text.includes('strangle') || text.includes('straddle') || text.includes('unlimited'));
+      const resolved = await this._resolveStrategyProposal({ symbol: matchedSym, minPop, outlook, strategyType, definedRiskOnly }, currentAppState);
+      if (resolved) {
+        return {
+          reply: resolved.summary,
+          action: null,
+          actions: [],
+          strategyProposal: resolved.proposal
+        };
+      }
+    }
 
     // Check for build strategy requests
     if (text.includes('iron condor')) {
@@ -288,53 +588,103 @@ Your goals:
       };
     }
 
+    // Alert creation offline parser (e.g. "alert me if NIFTY crosses above 25000")
+    const alertMatch = text.match(/alert.*?(\d+(?:\.\d+)?)/i);
+    if (alertMatch && (text.includes('alert') || text.includes('notify'))) {
+      const val = Number(alertMatch[1]);
+      const isBelow = text.includes('below') || text.includes('under') || text.includes('drop');
+      const isIv = text.includes('iv');
+      const isPcr = text.includes('pcr');
+      const type = isIv
+        ? (isBelow ? 'IV_BELOW' : 'IV_ABOVE')
+        : isPcr
+          ? (isBelow ? 'PCR_BELOW' : 'PCR_ABOVE')
+          : (isBelow ? 'SPOT_CROSS_BELOW' : 'SPOT_CROSS_ABOVE');
+      const action = {
+        name: 'create_alert',
+        parameters: { symbol: appUnderlying, type, value: val, note: userMessage.slice(0, 80) }
+      };
+      return {
+        reply: `Created alert for **${appUnderlying}**: \`${type.replace(/_/g, ' ')}\` at **${val}**.`,
+        action,
+        actions: [action]
+      };
+    }
+
+    // Delta hedge offline parser
+    if (text.includes('hedge') && text.includes('delta')) {
+      const action = { name: 'hedge_delta', parameters: { targetDelta: 0 } };
+      return {
+        reply: `Calculating a delta-neutralizing hedge leg for **${appUnderlying}** based on your current portfolio Delta.`,
+        action,
+        actions: [action]
+      };
+    }
+
+    // Risk / Greeks / OI summary offline parser
+    if (text.includes('risk') || text.includes('greek') || text.includes('delta') || text.includes('theta') || text.includes('pcr') || text.includes('max pain')) {
+      const g = currentAppState?.greeks || {};
+      const m = currentAppState?.market || {};
+      const legsCount = Array.isArray(currentAppState?.legs) ? currentAppState.legs.length : 0;
+      return {
+        reply: `**${appUnderlying} Snapshot (Spot: ₹${spot})**\n` +
+          `• **Active Legs:** ${legsCount} | **Max Profit:** ${currentAppState?.maxProfit || 'N/A'} | **Max Loss:** ${currentAppState?.maxLoss || 'N/A'} | **POP:** ${currentAppState?.pop || 'N/A'}\n` +
+          `• **Greeks:** Delta: \`${g.netDelta ?? 'N/A'}\`, Gamma: \`${g.netGamma ?? 'N/A'}\`, Theta: \`${g.netTheta ?? 'N/A'}\`, Vega: \`${g.netVega ?? 'N/A'}\`\n` +
+          `• **Chain Signals:** PCR: \`${m.pcr ?? 'N/A'}\`, Max Pain: \`${m.maxPain ?? 'N/A'}\`, ATM IV: \`${m.atmIv ?? 'N/A'}%\``,
+        action: null,
+        actions: []
+      };
+    }
+
     // Switch underlying
-    const knownSymbols = ['BANKNIFTY', 'FINNIFTY', 'NIFTY', 'SENSEX', 'RELIANCE', 'HDFCBANK', 'TCS', 'INFY', 'ICICIBANK'];
     for (const sym of knownSymbols) {
       if (text.includes(sym.toLowerCase())) {
+        const action = { name: 'change_underlying', parameters: { symbol: sym } };
         return {
           reply: `Switched underlying to **${sym}**. Loaded fresh option chain and spot price.`,
-          action: {
-            name: 'change_underlying',
-            parameters: { symbol: sym }
-          }
+          action,
+          actions: [action]
         };
       }
     }
 
     // General option advisory
     return {
-      reply: `I am your **AI Option Strategist**. I can analyze your active position, evaluate Greeks (Delta, Theta, Vega), compute Probability of Profit (POP), and execute actions on the dashboard.\n\n` +
+      reply: `I am your **AlphaQuant AI Option Strategist**. I can analyze your active position, Greeks, PCR/Max Pain, create alerts, hedge delta, and execute paper trades.\n\n` +
         `**Try commands like:**\n` +
         `• *"Build an Iron Condor on NIFTY"*\n` +
-        `• *"Create a Bull Call Spread on BankNifty"*\n` +
-        `• *"Switch to RELIANCE"*\n` +
-        `• *"What is the risk and theta on my current strategy?"*\n` +
-        `• *"Clear all legs"*`,
-      action: null
+        `• *"What is my current Delta, Theta, PCR, and Max Pain?"*\n` +
+        `• *"Alert me if NIFTY crosses above 25000"*\n` +
+        `• *"Hedge my delta to neutral"*`,
+      action: null,
+      actions: []
     };
   }
 
-  // Execute chat with Google Gemini API
-  async chatWithAgent(message, history = [], currentAppState = {}) {
-    if (!this.isConfigured()) {
-      console.log('[GeminiService] API key not found in .env, using built-in Quantitative AI engine');
-      return this.generateLocalAgentResponse(message, currentAppState);
-    }
-
-    // Try primary model and healthy fallbacks (skipping models in cooldown)
+  _getActiveModels() {
     const now = Date.now();
     const candidates = [this.model, ...this.fallbackModels.filter(m => m !== this.model)];
     const modelsToTry = candidates.filter(m => (this.modelCooldowns.get(m) || 0) <= now);
-    const activeModels = modelsToTry.length > 0 ? modelsToTry : candidates;
+    return modelsToTry.length > 0 ? modelsToTry : candidates;
+  }
 
-    // Prepare context once
-    const contextPrompt = `CURRENT APP STATE:\n` +
-      `- Underlying: ${currentAppState.underlying || 'NIFTY'}\n` +
+  _buildContextPrompt(currentAppState = {}) {
+    const g = currentAppState.greeks || {};
+    const m = currentAppState.market || {};
+    const p = currentAppState.paper || {};
+    const openPositions = Array.isArray(p.positions) ? p.positions.slice(0, 8) : [];
+    return `CURRENT APP STATE:\n` +
+      `- Underlying: ${currentAppState.underlying || 'NIFTY'} (Lot Size: ${currentAppState.lotSize || 'N/A'})\n` +
       `- Spot Price: ₹${currentAppState.spotPrice || 24350}\n` +
       `- Active Legs: ${JSON.stringify(currentAppState.legs || [])}\n` +
-      `- Strategy Metrics: Max Profit: ${currentAppState.maxProfit || 'N/A'}, Max Loss: ${currentAppState.maxLoss || 'N/A'}, POP: ${currentAppState.pop || 'N/A'}%\n\n`;
+      `- Strategy Metrics: Max Profit: ${currentAppState.maxProfit || 'N/A'}, Max Loss: ${currentAppState.maxLoss || 'N/A'}, POP: ${currentAppState.pop || 'N/A'}\n` +
+      `- Portfolio Greeks: Delta=${g.netDelta ?? 'N/A'}, Gamma=${g.netGamma ?? 'N/A'}, Theta=${g.netTheta ?? 'N/A'}, Vega=${g.netVega ?? 'N/A'}\n` +
+      `- Option Chain Signals: PCR=${m.pcr ?? 'N/A'}, MaxPain=${m.maxPain ?? 'N/A'}, ATM Strike=${m.atmStrike ?? 'N/A'}, ATM IV=${m.atmIv ?? 'N/A'}%, TopCallOI=${JSON.stringify(m.topCallStrikes || [])}, TopPutOI=${JSON.stringify(m.topPutStrikes || [])}\n` +
+      `- Paper Account: AvailableFund=₹${p.availableFund ?? 'N/A'}, UnrealizedPnL=₹${p.unrealizedPnl ?? 'N/A'}, OpenPositions=${JSON.stringify(openPositions)}\n\n`;
+  }
 
+  _buildRequestBody(message, history = [], currentAppState = {}) {
+    const contextPrompt = this._buildContextPrompt(currentAppState);
     const contents = [];
     if (Array.isArray(history)) {
       for (const item of history.slice(-6)) {
@@ -349,7 +699,7 @@ Your goals:
       parts: [{ text: `${contextPrompt}USER REQUEST: ${message}` }]
     });
 
-    const requestBody = {
+    return {
       contents,
       systemInstruction: {
         parts: [{ text: this.getSystemInstruction() }]
@@ -362,6 +712,66 @@ Your goals:
         maxOutputTokens: 1000
       }
     };
+  }
+
+  async _finalizeAgentResult(actions, textReply, modelName, currentAppState, userId = null) {
+    let strategyProposal = null;
+    let strategyComparison = null;
+    let positionAdjustment = null;
+    let stressTest = null;
+    let backtestResult = null;
+    const remainingActions = [];
+    const summaries = [];
+
+    for (const act of actions) {
+      if (act.name === 'find_strategy_by_criteria') {
+        const res = await this._resolveStrategyProposal(act.parameters || {}, currentAppState);
+        if (res) { strategyProposal = res.proposal; summaries.push(res.summary); }
+      } else if (act.name === 'compare_strategies') {
+        const res = await this._resolveStrategyComparison(act.parameters || {}, currentAppState);
+        if (res) { strategyComparison = res.comparison; summaries.push(res.summary); }
+      } else if (act.name === 'suggest_position_adjustment') {
+        const res = await this._resolvePositionAdjustment(act.parameters || {}, currentAppState);
+        if (res) { positionAdjustment = res.adjustment; summaries.push(res.summary); }
+      } else if (act.name === 'run_stress_test') {
+        const res = this._resolveStressTest(act.parameters || {}, currentAppState);
+        if (res) { stressTest = res.stressTest; summaries.push(res.summary); }
+      } else if (act.name === 'run_backtest') {
+        const res = await this._resolveBacktestAnalysis(act.parameters || {}, currentAppState, userId);
+        if (res) { backtestResult = res.backtestResult; summaries.push(res.summary); }
+        remainingActions.push(act);
+      } else {
+        remainingActions.push(act);
+      }
+    }
+
+    const combinedSummary = summaries.join('\n\n');
+    const reply = textReply
+      ? (combinedSummary && !textReply.includes('Win Rate:') ? `${textReply}\n\n${combinedSummary}` : textReply)
+      : (combinedSummary || (remainingActions.length ? 'Strategy action dispatched.' : ''));
+    return {
+      reply,
+      action: remainingActions[0] || null,
+      actions: remainingActions,
+      strategyProposal,
+      strategyComparison,
+      positionAdjustment,
+      stressTest,
+      backtestResult,
+      modelUsed: modelName
+    };
+  }
+
+  // Execute chat with Google Gemini API
+  async chatWithAgent(message, history = [], currentAppState = {}, userId = null) {
+    if (!this.isConfigured()) {
+      console.log('[GeminiService] API key not found in .env, using built-in Quantitative AI engine');
+      const local = await this.generateLocalAgentResponse(message, currentAppState, userId);
+      return { ...local, actions: local.actions || (local.action ? [local.action] : []) };
+    }
+
+    const activeModels = this._getActiveModels();
+    const requestBody = this._buildRequestBody(message, history, currentAppState);
 
     for (const modelName of activeModels) {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -381,34 +791,28 @@ Your goals:
 
           const parts = candidate.content?.parts || [];
           let textReply = '';
-          let toolCall = null;
+          const actions = [];
 
           for (const part of parts) {
             if (part.text) textReply += part.text;
             if (part.functionCall) {
-              toolCall = {
+              actions.push({
                 name: part.functionCall.name,
                 parameters: part.functionCall.args || {}
-              };
+              });
             }
           }
 
-          return {
-            reply: textReply || 'Strategy action dispatched.',
-            action: toolCall,
-            modelUsed: modelName
-          };
+          return await this._finalizeAgentResult(actions, textReply, modelName, currentAppState, userId);
         } catch (err) {
           const status = err.response?.status;
           const errMsg = err.response?.data?.error?.message || err.message;
           console.warn(`[GeminiService] Model ${modelName} (${status || 'ERR'}) error:`, errMsg);
 
           if (status === 401 || status === 403) {
-            // Invalid or unauthorized API key: fall back immediately instead of burning all models
-            return this.generateLocalAgentResponse(message, currentAppState);
+            return await this.generateLocalAgentResponse(message, currentAppState, userId);
           }
           if (status === 404) {
-            // Model deprecated or unavailable: cool down for 1 hour
             this.modelCooldowns.set(modelName, Date.now() + 60 * 60 * 1000);
             break;
           }
@@ -426,9 +830,132 @@ Your goals:
       }
     }
 
-    // If all models failed or network issue, fallback cleanly to local agent
     console.log('[GeminiService] Falling back to high-grade local agent');
-    return this.generateLocalAgentResponse(message, currentAppState);
+    return await this.generateLocalAgentResponse(message, currentAppState, userId);
+  }
+
+  // Stream chat tokens over SSE using Gemini streamGenerateContent
+  async streamChatWithAgent(message, history = [], currentAppState = {}, onEvent = () => {}, userId = null) {
+    const emitLocal = async () => {
+      const local = await this.generateLocalAgentResponse(message, currentAppState, userId);
+      const actions = local.actions || (local.action ? [local.action] : []);
+      onEvent('token', { text: local.reply });
+      onEvent('done', { ...local, actions, modelUsed: 'AlphaQuant Offline' });
+    };
+
+    if (!this.isConfigured()) {
+      await emitLocal();
+      return;
+    }
+
+    const activeModels = this._getActiveModels();
+    const requestBody = this._buildRequestBody(message, history, currentAppState);
+
+    for (const modelName of activeModels) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse&key=${this.apiKey}`;
+        const response = await this._scheduleCall(() =>
+          axios.post(url, requestBody, {
+            headers: { 'Content-Type': 'application/json' },
+            responseType: 'stream',
+            timeout: 30000
+          })
+        );
+
+        let fullText = '';
+        const actions = [];
+        let buffer = '';
+
+        await new Promise((resolve, reject) => {
+          response.data.on('data', (chunk) => {
+            buffer += chunk.toString('utf8');
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() || '';
+            for (const line of lines) {
+              if (!line.startsWith('data:')) continue;
+              const jsonStr = line.slice(5).trim();
+              if (!jsonStr || jsonStr === '[DONE]') continue;
+              try {
+                const parsed = JSON.parse(jsonStr);
+                const parts = parsed?.candidates?.[0]?.content?.parts || [];
+                for (const part of parts) {
+                  if (part.text) {
+                    fullText += part.text;
+                    onEvent('token', { text: part.text });
+                  }
+                  if (part.functionCall) {
+                    actions.push({
+                      name: part.functionCall.name,
+                      parameters: part.functionCall.args || {}
+                    });
+                  }
+                }
+              } catch { /* ignore partial JSON */ }
+            }
+          });
+          response.data.on('end', resolve);
+          response.data.on('error', reject);
+        });
+
+        const finalized = await this._finalizeAgentResult(actions, fullText, modelName, currentAppState, userId);
+        if (!fullText && finalized.reply) {
+          onEvent('token', { text: finalized.reply });
+        }
+        onEvent('done', finalized);
+        return;
+      } catch (err) {
+        const status = err.response?.status;
+        console.warn(`[GeminiService] Stream model ${modelName} (${status || 'ERR'}) error:`, err.message);
+        if (status === 401 || status === 403) break;
+        if (status === 404) this.modelCooldowns.set(modelName, Date.now() + 60 * 60 * 1000);
+        if (status === 429) this.modelCooldowns.set(modelName, Date.now() + 60 * 1000);
+      }
+    }
+
+    await emitLocal();
+  }
+
+  // Post-trade AI review of closed paper trades from the ledger
+  async analyzeLedger(ledgerData = {}) {
+    const summary = ledgerData.summary || {};
+    const rawTrades = ledgerData.trades || ledgerData.closedTrades || [];
+    const trades = Array.isArray(rawTrades) ? rawTrades.slice(0, 25) : [];
+
+    const buildOfflineReview = () => {
+      if (trades.length === 0) {
+        return {
+          review: 'No closed paper trades found yet. Execute and square off a few paper trades to unlock your AI performance review.',
+          modelUsed: 'AlphaQuant Offline'
+        };
+      }
+      const getPnl = (t) => Number(t.netPnl ?? t.realizedPnl ?? 0);
+      const wins = trades.filter(t => getPnl(t) > 0);
+      const losses = trades.filter(t => getPnl(t) <= 0);
+      const avgWin = wins.length ? (wins.reduce((s, t) => s + getPnl(t), 0) / wins.length).toFixed(0) : 0;
+      const avgLoss = losses.length ? (losses.reduce((s, t) => s + getPnl(t), 0) / losses.length).toFixed(0) : 0;
+      return {
+        review: `**Paper Trade Performance Summary**\n` +
+          `• **Total Trades:** ${summary.totalTrades ?? trades.length} | **Win Rate:** ${summary.winRate ?? 0}%\n` +
+          `• **Total Realized P&L:** ₹${Number(summary.totalRealizedPnl || 0).toLocaleString('en-IN')} (Charges: ₹${Number(summary.totalCharges || 0).toLocaleString('en-IN')})\n` +
+          `• **Avg Winner:** ₹${avgWin} vs **Avg Loser:** ₹${avgLoss}\n` +
+          `• **Insight:** ${Math.abs(Number(avgLoss)) > Number(avgWin) ? 'Average loss exceeds average winner — tighten Stop-Loss or use defined-risk spreads.' : 'Positive reward-to-risk profile; keep sizing consistent.'}`,
+        modelUsed: 'AlphaQuant Offline'
+      };
+    };
+
+    if (!this.isConfigured() || trades.length === 0) {
+      return buildOfflineReview();
+    }
+
+    const prompt = `Review these closed virtual paper option trades and provide a concise, structured quantitative critique (3-5 bullet points covering win rate, risk/reward, charges drag, and 1 concrete improvement):\n` +
+      `Summary: ${JSON.stringify(summary)}\n` +
+      `Recent Closed Trades: ${JSON.stringify(trades)}`;
+
+    const res = await this.chatWithAgent(prompt, [], {});
+    return {
+      review: res.reply || buildOfflineReview().review,
+      modelUsed: res.modelUsed || this.model
+    };
   }
 }
 

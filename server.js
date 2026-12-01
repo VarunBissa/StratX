@@ -349,11 +349,54 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Message is required' });
     }
 
-    const response = await geminiService.chatWithAgent(message, history, currentAppState);
+    const response = await geminiService.chatWithAgent(message, history, currentAppState, req.user.id);
     res.json(response);
   } catch (error) {
     console.error('Error in AI chat endpoint:', error);
     res.status(500).json({ error: 'Internal AI processing error', details: error.message });
+  }
+});
+
+// AI Copilot Streaming SSE Endpoint (Protected)
+app.post('/api/ai/stream', requireAuth, async (req, res) => {
+  try {
+    const { message, history, currentAppState } = req.body;
+    if (!message || typeof message !== 'string') {
+      return res.status(400).json({ error: 'Message is required' });
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+
+    await geminiService.streamChatWithAgent(message, history, currentAppState, (event, payload) => {
+      if (!res.writableEnded) {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+      }
+    }, req.user.id);
+    if (!res.writableEnded) res.end();
+  } catch (error) {
+    console.error('Error in AI stream endpoint:', error);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Internal AI streaming error', details: error.message });
+    } else if (!res.writableEnded) {
+      res.write(`event: error\ndata: ${JSON.stringify({ error: error.message })}\n\n`);
+      res.end();
+    }
+  }
+});
+
+// AI Post-Trade Ledger Review Endpoint (Protected)
+app.post('/api/ai/review-ledger', requireAuth, async (req, res) => {
+  try {
+    const month = req.body?.month || undefined;
+    const ledger = paperTradeService.getLedger(req.user.id, { month });
+    const result = await geminiService.analyzeLedger(ledger);
+    res.json(result);
+  } catch (error) {
+    console.error('Error in AI ledger review endpoint:', error);
+    res.status(500).json({ error: 'Failed to analyze paper trade ledger', details: error.message });
   }
 });
 
