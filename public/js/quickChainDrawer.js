@@ -21,7 +21,10 @@ class QuickChainDrawer {
 
   initEvents() {
     document.getElementById('btnOpenQuickChain')?.addEventListener('click', () => this.open());
-    document.getElementById('mobileChainFab')?.addEventListener('click', () => this.toggle());
+    const fab = document.getElementById('mobileChainFab');
+    if (fab) {
+      this._initDraggableFab(fab);
+    }
     document.getElementById('btnCloseQuickChain')?.addEventListener('click', () => this.close());
     this.backdrop?.addEventListener('click', () => this.close());
 
@@ -34,6 +37,100 @@ class QuickChainDrawer {
         this.render(this.app.chainData);
       });
     }
+  }
+
+  _initDraggableFab(fab) {
+    const STORAGE_KEY = 'stratx_chain_fab_pos';
+    const margin = 8;
+    let suppressNextClick = false;
+
+    const applyPos = (left, top) => {
+      const w = fab.offsetWidth || 84;
+      const h = fab.offsetHeight || 44;
+      const maxX = Math.max(margin, window.innerWidth - w - margin);
+      const maxY = Math.max(margin, window.innerHeight - h - margin);
+      const clampedX = Math.min(Math.max(margin, left), maxX);
+      const clampedY = Math.min(Math.max(margin, top), maxY);
+      fab.style.left = `${Math.round(clampedX)}px`;
+      fab.style.top = `${Math.round(clampedY)}px`;
+      fab.style.right = 'auto';
+      fab.style.bottom = 'auto';
+      return { left: Math.round(clampedX), top: Math.round(clampedY) };
+    };
+
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
+        applyPos(saved.left, saved.top);
+      }
+    } catch { /* ignore */ }
+
+    let dragging = false;
+    let didDrag = false;
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+
+    fab.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      const rect = fab.getBoundingClientRect();
+      dragging = true;
+      didDrag = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      fab.setPointerCapture?.(e.pointerId);
+    });
+
+    fab.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!didDrag && Math.hypot(dx, dy) > 6) {
+        didDrag = true;
+        fab.classList.add('dragging');
+      }
+      if (didDrag) {
+        applyPos(origLeft + dx, origTop + dy);
+      }
+    });
+
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      fab.classList.remove('dragging');
+      if (fab.hasPointerCapture?.(e.pointerId)) {
+        fab.releasePointerCapture(e.pointerId);
+      }
+      if (didDrag) {
+        suppressNextClick = true;
+        const rect = fab.getBoundingClientRect();
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ left: Math.round(rect.left), top: Math.round(rect.top) }));
+        } catch { /* ignore */ }
+      }
+    };
+
+    fab.addEventListener('pointerup', endDrag);
+    fab.addEventListener('pointercancel', endDrag);
+
+    fab.addEventListener('click', (e) => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      this.toggle();
+    });
+
+    window.addEventListener('resize', () => {
+      if (fab.style.left && fab.style.top) {
+        applyPos(parseFloat(fab.style.left), parseFloat(fab.style.top));
+      }
+    });
   }
 
   toggle() {

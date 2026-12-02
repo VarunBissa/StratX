@@ -708,7 +708,22 @@ class OptionAnalyzerApp {
       this.paperTrading.syncLtpFromChain(data);
     }
 
+    this.syncLegsWithChain(data);
     this.recalculateStrategy();
+  }
+
+  syncLegsWithChain(data) {
+    if (!data || !Array.isArray(data.chain) || !Array.isArray(this.legs) || this.legs.length === 0) return;
+    for (const leg of this.legs) {
+      if (leg.manualPrice) continue;
+      const row = data.chain.find(r => Number(r.strike) === Number(leg.strike));
+      if (!row) continue;
+      const side = leg.optionType === 'PE' ? (row.pe || {}) : (row.ce || {});
+      const ltp = Number(side.ltp ?? (leg.optionType === 'PE' ? row.putLTP : row.callLTP));
+      const iv = Number(side.iv ?? (leg.optionType === 'PE' ? row.putIV : row.callIV));
+      if (ltp > 0) leg.price = parseFloat(ltp.toFixed(2));
+      if (iv > 0) leg.iv = parseFloat(iv.toFixed(1));
+    }
   }
 
   populateQuickAddStrikes(data) {
@@ -1181,7 +1196,20 @@ class OptionAnalyzerApp {
   // Load a proposed strategy from the in-chat Strategy Card into Payoff Analysis
   async loadProposedStrategy(legs, symbol) {
     if (symbol && symbol.toUpperCase() !== this.currentUnderlying) {
-      await this.selectUnderlying(symbol);
+      this.currentUnderlying = symbol.toUpperCase();
+      const item = this.underlyings.find(u => u.symbol === this.currentUnderlying);
+      if (item) {
+        this.spotPrice = item.spot;
+        this.spotChangePct = item.changePct || 0;
+        this.lotSize = item.lotSize;
+        this.strikeGap = item.strikeGap;
+      }
+      this.currentExpiry = '';
+      const sel = document.getElementById('underlyingSelect');
+      if (sel) sel.value = this.currentUnderlying;
+      this.updateSpotMetrics();
+      await this.loadOptionChain();
+      this.connectMarketStream();
     }
     this.legs = (legs || []).map((l, idx) => ({
       id: l.id || `leg_${Date.now()}_${idx}`,
@@ -1193,6 +1221,7 @@ class OptionAnalyzerApp {
       price: Number(l.price) || 0,
       iv: Number(l.iv) || 14.5
     }));
+    this.syncLegsWithChain(this.chainData);
     this.recalculateStrategy();
     const payoffTab = document.querySelector('.tab-btn[data-tab="tab-payoff"]');
     if (payoffTab) payoffTab.click();

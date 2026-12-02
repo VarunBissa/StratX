@@ -1055,6 +1055,83 @@ class AngelOneService extends EventEmitter {
     });
   }
 
+  // Fetch live (or theoretical fallback) LTPs for open positions outside the displayed option chain window
+  async fetchMissingPositionQuotes(positions = [], priceMap = {}, spotHints = {}) {
+    const out = { ...(priceMap || {}) };
+    const missing = (positions || []).filter(p => {
+      const key = `${p.symbol}|${p.strike}|${p.optionType}`;
+      return !(Number(out[key]) > 0);
+    });
+    if (missing.length === 0) return out;
+
+    const nowTs = Date.now();
+    const toFetchByExch = {};
+    const tokenToKeys = new Map();
+
+    for (const pos of missing) {
+      const key = `${pos.symbol}|${pos.strike}|${pos.optionType}`;
+      const resolved = await this.resolveLegTokens(pos.symbol, pos.expiry, [pos]);
+      const tok = resolved?.[0]?.token;
+      const exch = resolved?.[0]?.exchange || 'NFO';
+      if (tok) {
+        const wsTick = this.liveTickMap?.get(tok);
+        const cachedQ = this.restQuoteCache?.get(tok);
+        if (wsTick && Number(wsTick.ltp) > 0) {
+          out[key] = parseFloat(Number(wsTick.ltp).toFixed(2));
+          continue;
+        }
+        if (cachedQ && (nowTs - cachedQ.ts) < 30000 && Number(cachedQ.data?.ltp) > 0) {
+          out[key] = parseFloat(Number(cachedQ.data.ltp).toFixed(2));
+          continue;
+        }
+        if (!tokenToKeys.has(tok)) tokenToKeys.set(tok, []);
+        tokenToKeys.get(tok).push(key);
+        if (!toFetchByExch[exch]) toFetchByExch[exch] = [];
+        if (!toFetchByExch[exch].includes(tok)) toFetchByExch[exch].push(tok);
+      }
+    }
+
+    // Batch fetch up to 50 missing tokens per exchange (0 extra calls when cached or WS-populated)
+    const exchEntries = Object.entries(toFetchByExch).filter(([, arr]) => arr.length > 0);
+    if (this.isAuthenticated && exchEntries.length > 0) {
+      for (const [exch, toks] of exchEntries) {
+        for (let i = 0; i < toks.length; i += 50) {
+          const chunk = toks.slice(i, i + 50);
+          if (typeof this.subscribeTokens === 'function') {
+            try { this.subscribeTokens(exch, chunk); } catch {}
+          }
+          const batchRes = await this.fetchQuotesBatch({ [exch]: chunk });
+          batchRes.forEach(q => {
+            const tok = q?.symbolToken ? String(q.symbolToken) : null;
+            const ltp = Number(q?.ltp);
+            if (tok && ltp > 0) {
+              this.restQuoteCache.set(tok, { data: q, ts: Date.now() });
+              (tokenToKeys.get(tok) || []).forEach(k => {
+                out[k] = parseFloat(ltp.toFixed(2));
+              });
+            }
+          });
+        }
+      }
+    }
+
+    // Theoretical Black-Scholes fallback for any position still missing a live quote (e.g. offline/simulated)
+    const GreeksEngine = require('../public/js/greeks');
+    for (const pos of missing) {
+      const key = `${pos.symbol}|${pos.strike}|${pos.optionType}`;
+      if (Number(out[key]) > 0) continue;
+      const upperSym = String(pos.symbol || 'NIFTY').toUpperCase();
+      const underlying = DEFAULT_UNDERLYINGS.find(u => u.symbol === upperSym) || DEFAULT_UNDERLYINGS[0];
+      const spot = Number(spotHints[upperSym]) || Number(this.spotCache?.get(upperSym)?.ltp) || underlying.spot;
+      const expParsed = this.parseScripExpiry(pos.expiry);
+      const dte = expParsed ? Math.max(0.2, (expParsed.date.getTime() - Date.now()) / 86400000) : 7;
+      const theo = GreeksEngine.blackScholesPrice(spot, Number(pos.strike), dte / 365, 0.07, 0.145, pos.optionType);
+      out[key] = parseFloat(Math.max(0.05, theo).toFixed(2));
+    }
+
+    return out;
+  }
+
   // Read-only Margin Estimation via Angel One margin/v1/batch (10 req/sec, max 50 positions)
   async fetchMarginEstimate(positions) {
     if (!this.isAuthenticated || !Array.isArray(positions) || positions.length === 0) return null;

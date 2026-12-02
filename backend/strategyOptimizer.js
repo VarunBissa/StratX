@@ -92,193 +92,265 @@ class StrategyOptimizer {
     };
   }
 
-  _generateCandidates(chainData, market, { outlook = 'auto', strategyType = null, definedRiskOnly = true } = {}) {
+  _generateCandidates(chainData, market, { outlook = 'auto', strategyType = null, definedRiskOnly = true, positionStyle = 'any' } = {}) {
     const chain = Array.isArray(chainData?.chain) ? chainData.chain : [];
     const { spotPrice, atmStrike, strikeGap, selectedExpiry } = market;
     const candidates = [];
     const effectiveOutlook = outlook === 'auto' ? market.bias.toLowerCase() : outlook.toLowerCase();
+    const style = (positionStyle || 'any').toLowerCase();
+    const allowSell = style !== 'buy';
+    const allowBuy = style !== 'sell';
 
     const want = (id) => !strategyType || strategyType === id;
 
-    // 1. Dynamic Iron Condors (varying short offsets & wing widths)
-    if (want('iron_condor')) {
-      for (let offset = 1; offset <= 8; offset++) {
-        for (let width = 1; width <= 4; width++) {
-          const sc = atmStrike + offset * strikeGap;
-          const bc = sc + width * strikeGap;
-          const sp = atmStrike - offset * strikeGap;
-          const bp = sp - width * strikeGap;
+    // BUYING / DEBIT STRATEGIES
+    if (allowBuy) {
+      // Single-leg Long Call (Bullish buying)
+      if (want('long_call') && (strategyType || style === 'buy' || effectiveOutlook === 'bullish')) {
+        for (let offset = -1; offset <= 1; offset++) {
+          const k = atmStrike + offset * strikeGap;
           candidates.push({
-            strategyId: 'iron_condor',
-            strategyName: 'Iron Condor',
-            outlookTag: 'rangebound',
-            legs: [
-              this._makeLeg('leg_1', 'SELL', 'CE', sc, chain, spotPrice, selectedExpiry),
-              this._makeLeg('leg_2', 'BUY', 'CE', bc, chain, spotPrice, selectedExpiry),
-              this._makeLeg('leg_3', 'SELL', 'PE', sp, chain, spotPrice, selectedExpiry),
-              this._makeLeg('leg_4', 'BUY', 'PE', bp, chain, spotPrice, selectedExpiry)
-            ]
-          });
-        }
-      }
-    }
-
-    // 2. Dynamic Bull Put Spreads (High-POP bullish/neutral credit spreads)
-    if (want('bull_put_spread') && (strategyType || effectiveOutlook !== 'bearish')) {
-      for (let offset = 0; offset <= 8; offset++) {
-        for (let width = 1; width <= 4; width++) {
-          const sp = atmStrike - offset * strikeGap;
-          const bp = sp - width * strikeGap;
-          candidates.push({
-            strategyId: 'bull_put_spread',
-            strategyName: 'Bull Put Spread',
+            strategyId: 'long_call',
+            strategyName: 'Long Call (CE Buy)',
             outlookTag: 'bullish',
-            legs: [
-              this._makeLeg('leg_1', 'SELL', 'PE', sp, chain, spotPrice, selectedExpiry),
-              this._makeLeg('leg_2', 'BUY', 'PE', bp, chain, spotPrice, selectedExpiry)
-            ]
+            styleTag: 'buy',
+            legs: [this._makeLeg('leg_1', 'BUY', 'CE', k, chain, spotPrice, selectedExpiry)]
           });
         }
       }
-    }
 
-    // 3. Dynamic Bear Call Spreads (High-POP bearish/neutral credit spreads)
-    if (want('bear_call_spread') && (strategyType || effectiveOutlook !== 'bullish')) {
-      for (let offset = 0; offset <= 8; offset++) {
-        for (let width = 1; width <= 4; width++) {
-          const sc = atmStrike + offset * strikeGap;
-          const bc = sc + width * strikeGap;
+      // Single-leg Long Put (Bearish buying)
+      if (want('long_put') && (strategyType || style === 'buy' || effectiveOutlook === 'bearish')) {
+        for (let offset = -1; offset <= 1; offset++) {
+          const k = atmStrike + offset * strikeGap;
           candidates.push({
-            strategyId: 'bear_call_spread',
-            strategyName: 'Bear Call Spread',
+            strategyId: 'long_put',
+            strategyName: 'Long Put (PE Buy)',
             outlookTag: 'bearish',
+            styleTag: 'buy',
+            legs: [this._makeLeg('leg_1', 'BUY', 'PE', k, chain, spotPrice, selectedExpiry)]
+          });
+        }
+      }
+
+      // Bull Call Spread (Debit bullish buying spread)
+      if (want('bull_call_spread') && (strategyType || style === 'buy' || effectiveOutlook === 'bullish')) {
+        for (let width = 1; width <= 3; width++) {
+          candidates.push({
+            strategyId: 'bull_call_spread',
+            strategyName: 'Bull Call Spread',
+            outlookTag: 'bullish',
+            styleTag: 'buy',
             legs: [
-              this._makeLeg('leg_1', 'SELL', 'CE', sc, chain, spotPrice, selectedExpiry),
-              this._makeLeg('leg_2', 'BUY', 'CE', bc, chain, spotPrice, selectedExpiry)
+              this._makeLeg('leg_1', 'BUY', 'CE', atmStrike, chain, spotPrice, selectedExpiry),
+              this._makeLeg('leg_2', 'SELL', 'CE', atmStrike + width * strikeGap, chain, spotPrice, selectedExpiry)
             ]
           });
         }
       }
-    }
 
-    // 4. Dynamic Bull Call Spreads & Bear Put Spreads (Debit directional)
-    if (want('bull_call_spread') && (strategyType || effectiveOutlook === 'bullish')) {
-      for (let width = 1; width <= 3; width++) {
+      // Bear Put Spread (Debit bearish buying spread)
+      if (want('bear_put_spread') && (strategyType || style === 'buy' || effectiveOutlook === 'bearish')) {
+        for (let width = 1; width <= 3; width++) {
+          candidates.push({
+            strategyId: 'bear_put_spread',
+            strategyName: 'Bear Put Spread',
+            outlookTag: 'bearish',
+            styleTag: 'buy',
+            legs: [
+              this._makeLeg('leg_1', 'BUY', 'PE', atmStrike, chain, spotPrice, selectedExpiry),
+              this._makeLeg('leg_2', 'SELL', 'PE', atmStrike - width * strikeGap, chain, spotPrice, selectedExpiry)
+            ]
+          });
+        }
+      }
+
+      // Long Straddle & Long Strangle (Volatility / breakout buying)
+      if (strategyType === 'long_straddle' || effectiveOutlook === 'volatile' || (style === 'buy' && !strategyType)) {
         candidates.push({
-          strategyId: 'bull_call_spread',
-          strategyName: 'Bull Call Spread',
-          outlookTag: 'bullish',
+          strategyId: 'long_straddle',
+          strategyName: 'Long Straddle',
+          outlookTag: 'volatile',
+          styleTag: 'buy',
           legs: [
             this._makeLeg('leg_1', 'BUY', 'CE', atmStrike, chain, spotPrice, selectedExpiry),
-            this._makeLeg('leg_2', 'SELL', 'CE', atmStrike + width * strikeGap, chain, spotPrice, selectedExpiry)
+            this._makeLeg('leg_2', 'BUY', 'PE', atmStrike, chain, spotPrice, selectedExpiry)
           ]
         });
       }
-    }
-    if (want('bear_put_spread') && (strategyType || effectiveOutlook === 'bearish')) {
-      for (let width = 1; width <= 3; width++) {
+      if (strategyType === 'long_strangle' || (style === 'buy' && effectiveOutlook === 'volatile')) {
         candidates.push({
-          strategyId: 'bear_put_spread',
-          strategyName: 'Bear Put Spread',
-          outlookTag: 'bearish',
+          strategyId: 'long_strangle',
+          strategyName: 'Long Strangle',
+          outlookTag: 'volatile',
+          styleTag: 'buy',
           legs: [
-            this._makeLeg('leg_1', 'BUY', 'PE', atmStrike, chain, spotPrice, selectedExpiry),
-            this._makeLeg('leg_2', 'SELL', 'PE', atmStrike - width * strikeGap, chain, spotPrice, selectedExpiry)
+            this._makeLeg('leg_1', 'BUY', 'CE', atmStrike + strikeGap, chain, spotPrice, selectedExpiry),
+            this._makeLeg('leg_2', 'BUY', 'PE', atmStrike - strikeGap, chain, spotPrice, selectedExpiry)
           ]
         });
       }
     }
 
-    // 5. Iron Butterfly
-    if (want('iron_butterfly')) {
-      for (let width = 2; width <= 4; width++) {
+    // SELLING / CREDIT STRATEGIES
+    if (allowSell) {
+      // 1. Dynamic Iron Condors
+      if (want('iron_condor')) {
+        for (let offset = 1; offset <= 8; offset++) {
+          for (let width = 1; width <= 4; width++) {
+            const sc = atmStrike + offset * strikeGap;
+            const bc = sc + width * strikeGap;
+            const sp = atmStrike - offset * strikeGap;
+            const bp = sp - width * strikeGap;
+            candidates.push({
+              strategyId: 'iron_condor',
+              strategyName: 'Iron Condor',
+              outlookTag: 'rangebound',
+              styleTag: 'sell',
+              legs: [
+                this._makeLeg('leg_1', 'SELL', 'CE', sc, chain, spotPrice, selectedExpiry),
+                this._makeLeg('leg_2', 'BUY', 'CE', bc, chain, spotPrice, selectedExpiry),
+                this._makeLeg('leg_3', 'SELL', 'PE', sp, chain, spotPrice, selectedExpiry),
+                this._makeLeg('leg_4', 'BUY', 'PE', bp, chain, spotPrice, selectedExpiry)
+              ]
+            });
+          }
+        }
+      }
+
+      // 2. Dynamic Bull Put Spreads
+      if (want('bull_put_spread') && (strategyType || effectiveOutlook !== 'bearish')) {
+        for (let offset = 0; offset <= 8; offset++) {
+          for (let width = 1; width <= 4; width++) {
+            const sp = atmStrike - offset * strikeGap;
+            const bp = sp - width * strikeGap;
+            candidates.push({
+              strategyId: 'bull_put_spread',
+              strategyName: 'Bull Put Spread',
+              outlookTag: 'bullish',
+              styleTag: 'sell',
+              legs: [
+                this._makeLeg('leg_1', 'SELL', 'PE', sp, chain, spotPrice, selectedExpiry),
+                this._makeLeg('leg_2', 'BUY', 'PE', bp, chain, spotPrice, selectedExpiry)
+              ]
+            });
+          }
+        }
+      }
+
+      // 3. Dynamic Bear Call Spreads
+      if (want('bear_call_spread') && (strategyType || effectiveOutlook !== 'bullish')) {
+        for (let offset = 0; offset <= 8; offset++) {
+          for (let width = 1; width <= 4; width++) {
+            const sc = atmStrike + offset * strikeGap;
+            const bc = sc + width * strikeGap;
+            candidates.push({
+              strategyId: 'bear_call_spread',
+              strategyName: 'Bear Call Spread',
+              outlookTag: 'bearish',
+              styleTag: 'sell',
+              legs: [
+                this._makeLeg('leg_1', 'SELL', 'CE', sc, chain, spotPrice, selectedExpiry),
+                this._makeLeg('leg_2', 'BUY', 'CE', bc, chain, spotPrice, selectedExpiry)
+              ]
+            });
+          }
+        }
+      }
+
+      // 4. Iron Butterfly
+      if (want('iron_butterfly')) {
+        for (let width = 2; width <= 4; width++) {
+          candidates.push({
+            strategyId: 'iron_butterfly',
+            strategyName: 'Iron Butterfly',
+            outlookTag: 'rangebound',
+            styleTag: 'sell',
+            legs: [
+              this._makeLeg('leg_1', 'SELL', 'CE', atmStrike, chain, spotPrice, selectedExpiry),
+              this._makeLeg('leg_2', 'SELL', 'PE', atmStrike, chain, spotPrice, selectedExpiry),
+              this._makeLeg('leg_3', 'BUY', 'CE', atmStrike + width * strikeGap, chain, spotPrice, selectedExpiry),
+              this._makeLeg('leg_4', 'BUY', 'PE', atmStrike - width * strikeGap, chain, spotPrice, selectedExpiry)
+            ]
+          });
+        }
+      }
+
+      // 5. Short Strangle (when undefined risk is allowed)
+      if (!definedRiskOnly && (want('short_strangle') || !strategyType)) {
+        for (let offset = 2; offset <= 5; offset++) {
+          candidates.push({
+            strategyId: 'short_strangle',
+            strategyName: 'Short Strangle',
+            outlookTag: 'rangebound',
+            styleTag: 'sell',
+            legs: [
+              this._makeLeg('leg_1', 'SELL', 'CE', atmStrike + offset * strikeGap, chain, spotPrice, selectedExpiry),
+              this._makeLeg('leg_2', 'SELL', 'PE', atmStrike - offset * strikeGap, chain, spotPrice, selectedExpiry)
+            ]
+          });
+        }
+      }
+
+      // 6. Calendar Spread
+      const nextExpiry = Array.isArray(chainData?.availableExpiries) && chainData.availableExpiries.length > 1
+        ? (chainData.availableExpiries[1]?.formatted || chainData.availableExpiries[1] || 'Next')
+        : 'Next';
+      if (want('calendar_spread') || (market.ivRegime === 'High IV' && !strategyType)) {
+        const optType = market.skewBias === 'Put Skew Elevated' ? 'PE' : 'CE';
+        const strike = optType === 'PE' ? atmStrike - strikeGap : atmStrike + strikeGap;
+        const frontLeg = this._makeLeg('leg_1', 'SELL', optType, strike, chain, spotPrice, selectedExpiry);
+        const backLeg = {
+          ...this._makeLeg('leg_2', 'BUY', optType, strike, chain, spotPrice, nextExpiry),
+          price: parseFloat((frontLeg.price * 1.38).toFixed(2))
+        };
         candidates.push({
-          strategyId: 'iron_butterfly',
-          strategyName: 'Iron Butterfly',
+          strategyId: 'calendar_spread',
+          strategyName: `Calendar Spread (${optType})`,
           outlookTag: 'rangebound',
-          legs: [
-            this._makeLeg('leg_1', 'SELL', 'CE', atmStrike, chain, spotPrice, selectedExpiry),
-            this._makeLeg('leg_2', 'SELL', 'PE', atmStrike, chain, spotPrice, selectedExpiry),
-            this._makeLeg('leg_3', 'BUY', 'CE', atmStrike + width * strikeGap, chain, spotPrice, selectedExpiry),
-            this._makeLeg('leg_4', 'BUY', 'PE', atmStrike - width * strikeGap, chain, spotPrice, selectedExpiry)
-          ]
+          styleTag: 'sell',
+          legs: [frontLeg, backLeg]
         });
       }
-    }
-
-    // 6. Long Volatility (Straddle / Strangle) when explicitly requested or volatile outlook
-    if (strategyType === 'long_straddle' || (effectiveOutlook === 'volatile' && !strategyType)) {
-      candidates.push({
-        strategyId: 'long_straddle',
-        strategyName: 'Long Straddle',
-        outlookTag: 'volatile',
-        legs: [
-          this._makeLeg('leg_1', 'BUY', 'CE', atmStrike, chain, spotPrice, selectedExpiry),
-          this._makeLeg('leg_2', 'BUY', 'PE', atmStrike, chain, spotPrice, selectedExpiry)
-        ]
-      });
-    }
-
-    // 7. Short Strangle (when undefined risk is allowed)
-    if (!definedRiskOnly && (want('short_strangle') || !strategyType)) {
-      for (let offset = 2; offset <= 5; offset++) {
-        candidates.push({
-          strategyId: 'short_strangle',
-          strategyName: 'Short Strangle',
-          outlookTag: 'rangebound',
-          legs: [
-            this._makeLeg('leg_1', 'SELL', 'CE', atmStrike + offset * strikeGap, chain, spotPrice, selectedExpiry),
-            this._makeLeg('leg_2', 'SELL', 'PE', atmStrike - offset * strikeGap, chain, spotPrice, selectedExpiry)
-          ]
-        });
-      }
-    }
-
-    // 8. Calendar Spread (multi-expiry when next expiry exists or explicitly requested)
-    const nextExpiry = Array.isArray(chainData?.availableExpiries) && chainData.availableExpiries.length > 1
-      ? (chainData.availableExpiries[1]?.formatted || chainData.availableExpiries[1] || 'Next')
-      : 'Next';
-    if (want('calendar_spread') || (market.ivRegime === 'High IV' && !strategyType)) {
-      const optType = market.skewBias === 'Put Skew Elevated' ? 'PE' : 'CE';
-      const strike = optType === 'PE' ? atmStrike - strikeGap : atmStrike + strikeGap;
-      const frontLeg = this._makeLeg('leg_1', 'SELL', optType, strike, chain, spotPrice, selectedExpiry);
-      const backLeg = {
-        ...this._makeLeg('leg_2', 'BUY', optType, strike, chain, spotPrice, nextExpiry),
-        price: parseFloat((frontLeg.price * 1.38).toFixed(2))
-      };
-      candidates.push({
-        strategyId: 'calendar_spread',
-        strategyName: `Calendar Spread (${optType})`,
-        outlookTag: 'rangebound',
-        legs: [frontLeg, backLeg]
-      });
     }
 
     return candidates;
   }
 
-  _scoreAndFilterCandidates(chainData, market, { minPop = null, outlook = 'auto', strategyType = null, definedRiskOnly = true, maxCapital = null } = {}) {
+  _scoreAndFilterCandidates(chainData, market, { minPop = null, outlook = 'auto', strategyType = null, definedRiskOnly = true, maxCapital = null, positionStyle = 'any' } = {}) {
     const normalizedType = strategyType ? String(strategyType).toLowerCase().replace(/\s+/g, '_') : null;
     const candidates = this._generateCandidates(chainData, market, {
       outlook,
       strategyType: normalizedType,
-      definedRiskOnly
+      definedRiskOnly,
+      positionStyle
     });
 
     const resWall = market.topCallStrikes[0]?.strike || (market.atmStrike + 2 * market.strikeGap);
     const supWall = market.topPutStrikes[0]?.strike || (market.atmStrike - 2 * market.strikeGap);
-    const targetOutlook = outlook === 'auto' ? market.bias.toLowerCase() : outlook.toLowerCase();
+    let targetOutlook = outlook === 'auto' ? market.bias.toLowerCase() : outlook.toLowerCase();
+    if (positionStyle === 'buy' && targetOutlook === 'rangebound') {
+      targetOutlook = (market.pcr < 0.95 || market.spotPrice < market.maxPainStrike) ? 'bearish' : 'bullish';
+    }
 
     const evaluated = candidates.map(cand => {
       const ev = GreeksEngine.evaluateStrategy(cand.legs, market.spotPrice, market.lotSize, 0, 0);
+      const isPureBuy = cand.legs.every(l => l.action === 'BUY');
       const rrNum = typeof ev.maxProfit === 'number' && typeof ev.maxLoss === 'number' && ev.maxLoss > 0
         ? ev.maxProfit / ev.maxLoss
-        : 0.25;
+        : (isPureBuy ? 1.8 : 0.45);
 
-      let score = ev.pop * 0.6 + Math.min(rrNum, 2) * 20 + (ev.netTheta > 0 ? 10 : 0);
-      if (cand.outlookTag === targetOutlook) score += 15;
+      let score = positionStyle === 'buy'
+        ? (ev.pop * 0.4 + Math.min(rrNum, 3) * 22 + (ev.netVega > 0 ? 8 : 0))
+        : (ev.pop * 0.6 + Math.min(rrNum, 2) * 20 + (ev.netTheta > 0 ? 10 : 0));
+      if (cand.outlookTag === targetOutlook) score += 18;
+      if (positionStyle === 'buy' && isPureBuy) {
+        score += 24;
+      } else if (positionStyle === 'buy' && (cand.strategyId === 'bull_call_spread' || cand.strategyId === 'bear_put_spread')) {
+        score += 6;
+      }
       if (market.ivRegime === 'Low IV' && ev.netVega > 0) score += 10;
-      if (market.ivRegime !== 'Low IV' && ev.netTheta > 0) score += 10;
+      if (market.ivRegime !== 'Low IV' && positionStyle !== 'buy' && ev.netTheta > 0) score += 10;
 
       const shortCall = cand.legs.find(l => l.action === 'SELL' && l.optionType === 'CE');
       const shortPut = cand.legs.find(l => l.action === 'SELL' && l.optionType === 'PE');
@@ -342,10 +414,10 @@ class StrategyOptimizer {
     return this._formatCandidate(passing[0], market, constraintMet, popTarget);
   }
 
-  findTopStrategies({ chainData, minPop = null, outlook = 'auto', strategyType = null, definedRiskOnly = true, maxCapital = null, mode = 'variants', limit = 3 } = {}) {
+  findTopStrategies({ chainData, minPop = null, outlook = 'auto', strategyType = null, definedRiskOnly = true, maxCapital = null, positionStyle = 'any', mode = 'variants', limit = 3 } = {}) {
     const market = this.analyzeMarket(chainData);
     const { passing, constraintMet, popTarget } = this._scoreAndFilterCandidates(chainData, market, {
-      minPop, outlook, strategyType, definedRiskOnly, maxCapital
+      minPop, outlook, strategyType, definedRiskOnly, maxCapital, positionStyle
     });
     if (passing.length === 0) return [];
 

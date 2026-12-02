@@ -364,7 +364,11 @@ class PaperTradingManager {
       const res = await StratXAuth.authFetch('/api/paper/positions/ltp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ priceMap })
+        body: JSON.stringify({
+          priceMap,
+          symbol: chainData.symbol,
+          spotPrice: chainData.spotPrice
+        })
       });
       const data = await res.json();
       if (Array.isArray(data.autoExited) && data.autoExited.length > 0) {

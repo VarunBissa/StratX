@@ -3006,8 +3006,15 @@ select.styled-select,
     font-size: 12px;
     font-weight: 700;
     box-shadow: 0 6px 18px rgba(37, 99, 235, 0.38);
-    cursor: pointer;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
     z-index: 960;
+  }
+  .mobile-chain-fab.dragging {
+    cursor: grabbing;
+    opacity: 0.92;
   }
   .mobile-chain-fab:active {
     transform: scale(0.96);

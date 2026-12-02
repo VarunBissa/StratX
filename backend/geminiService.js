@@ -252,7 +252,8 @@ class GeminiService {
             symbol: { type: 'STRING', description: 'Underlying symbol e.g. NIFTY, BANKNIFTY, FINNIFTY' },
             minPop: { type: 'NUMBER', description: 'Minimum required Probability of Profit percentage (e.g. 70)' },
             outlook: { type: 'STRING', enum: ['auto', 'bullish', 'bearish', 'rangebound', 'volatile'], description: 'Market outlook (defaults to auto from PCR & Max Pain)' },
-            strategyType: { type: 'STRING', description: 'Optional specific strategy e.g. iron_condor, bull_put_spread, bear_call_spread, iron_butterfly, short_strangle, calendar_spread' },
+            strategyType: { type: 'STRING', description: 'Optional specific strategy e.g. long_call, long_put, bull_call_spread, bear_put_spread, iron_condor, bull_put_spread, bear_call_spread, iron_butterfly, short_strangle, calendar_spread' },
+            positionStyle: { type: 'STRING', enum: ['buy', 'sell', 'any'], description: 'Set to "buy" if user asks for option buying / debit setups / best option to buy; "sell" if user asks for option selling / credit / theta setups; "any" otherwise.' },
             definedRiskOnly: { type: 'BOOLEAN', description: 'Whether to restrict to defined-risk strategies (default true)' },
             maxCapital: { type: 'NUMBER', description: 'Optional maximum margin/capital limit in INR' }
           }
@@ -265,9 +266,10 @@ class GeminiService {
           type: 'OBJECT',
           properties: {
             symbol: { type: 'STRING', description: 'Underlying symbol e.g. NIFTY, BANKNIFTY' },
-            minPop: { type: 'NUMBER', description: 'Optional minimum POP percentage' },
+            minPop: { type: 'NUMBER', description: 'Optional minimum POP percentage (ONLY set if user explicitly requested one)' },
             outlook: { type: 'STRING', enum: ['auto', 'bullish', 'bearish', 'rangebound', 'volatile'] },
             strategyType: { type: 'STRING', description: 'Optional strategy type to compare variants of' },
+            positionStyle: { type: 'STRING', enum: ['buy', 'sell', 'any'], description: 'Set to "buy" for option buying comparison or "sell" for option selling comparison' },
             mode: { type: 'STRING', enum: ['variants', 'distinct'], description: 'variants (default) or distinct strategy types' }
           }
         }
@@ -316,8 +318,12 @@ class GeminiService {
   getSystemInstruction() {
     return `You are "AlphaQuant", an elite Option Strategy & Derivatives Quantitative Analyst embedded directly inside this Stock Option Strategy Analyzer web app.
 Your goals:
-1. Help users analyze, optimize, and hedge option strategies on Indian equities & indices (NIFTY 50, BANKNIFTY, FINNIFTY, SENSEX, stocks) using live Greeks, Option Chain (PCR, Max Pain, ATM IV, IV Skew, OI walls), and Paper Trading state.
-2. Call \`find_strategy_by_criteria\` when asked to design/recommend a strategy (including Calendar Spreads when IV skew/term structure favors it), \`compare_strategies\` when asked to compare options, \`suggest_position_adjustment\` when asked to repair/adjust open positions, \`run_stress_test\` for What-If scenarios, and \`set_position_risk\` for SL/Target/Trailing SL rules.
+1. STRICT INTENT FIDELITY: Always match the user's exact request:
+   - If the user asks for **option buying** ("best option to buy", "option buying setup", "long call/put", "not option selling"), set \`positionStyle: "buy"\`. Prefer pure BUY-only setups (\`long_call\`, \`long_put\`, \`long_straddle\`, \`long_strangle\`) with NO \`SELL\` leg unless the user explicitly asks for a debit spread (\`bull_call_spread\` or \`bear_put_spread\`).
+   - If the user asks for **option selling** ("option selling", "theta decay", "credit spread", "iron condor"), set \`positionStyle: "sell"\`.
+   - NEVER invent a \`minPop\` target unless the user explicitly asks for a POP percentage (e.g. ">70% POP").
+   - If the user is correcting you, asking a follow-up question, or asking for guidance/suggestions without requesting a trade card, respond conversationally with clear reasoning grounded in live Spot, PCR, Max Pain, ATM IV, and OI walls—and if they asked for a buying setup, provide a pure BUY-only setup!
+2. Call \`find_strategy_by_criteria\` when asked to design/recommend a strategy, \`compare_strategies\` when asked to compare options, \`suggest_position_adjustment\` when asked to repair/adjust open positions, \`run_stress_test\` for What-If scenarios, and \`set_position_risk\` for SL/Target/Trailing SL rules.
 3. You also have DIRECT ACTION-TAKING POWERS for \`build_strategy\`, \`hedge_delta\`, \`create_alert\`, \`place_paper_trade\`, \`roll_position\`, \`square_off_position\`, \`save_basket\`, \`load_basket\`, \`show_pnl\`, and \`run_backtest\`.
 4. IMPORTANT: All trading in this app is 100% VIRTUAL PAPER TRADING. Never claim to place real-money orders.
 5. Always remain concise, structured, professional, and mathematically rigorous.`;
@@ -331,6 +337,7 @@ Your goals:
       minPop: params.minPop ?? null,
       outlook: params.outlook || 'auto',
       strategyType: params.strategyType || null,
+      positionStyle: params.positionStyle || 'any',
       definedRiskOnly: params.definedRiskOnly !== false,
       maxCapital: params.maxCapital ?? null
     });
@@ -354,6 +361,7 @@ Your goals:
       minPop: params.minPop ?? null,
       outlook: params.outlook || 'auto',
       strategyType: params.strategyType || null,
+      positionStyle: params.positionStyle || 'any',
       definedRiskOnly: params.definedRiskOnly !== false,
       mode,
       limit: 3
@@ -482,15 +490,19 @@ Your goals:
       return { reply: res.summary, action, actions: [action], backtestResult: res.backtestResult };
     }
 
-    // 6. Dynamic market-analyzed / constraint-driven strategy requests (e.g. "> 70% POP", "analyze market", "best strategy", "calendar")
-    const asksAnalysisStrategy = (text.includes('analyze') || text.includes('recommend') || text.includes('best') || text.includes('find') || text.includes('calendar')) &&
-      (text.includes('strategy') || text.includes('trade') || text.includes('spread'));
+    const wantsBuy = /\b(buy|buying|debit|long)\b/i.test(text) && !/\bonly\s+sell\b/i.test(text);
+    const wantsSell = !wantsBuy && /\b(sell|selling|credit|theta|condor|strangle|iron)\b/i.test(text);
+    const positionStyle = wantsBuy ? 'buy' : (wantsSell ? 'sell' : 'any');
+
+    // 6. Dynamic market-analyzed / constraint-driven strategy requests (e.g. "> 70% POP", "best option to buy", "option buying setup")
+    const asksAnalysisStrategy = (text.includes('analyze') || text.includes('recommend') || text.includes('best') || text.includes('find') || text.includes('calendar') || text.includes('setup') || wantsBuy) &&
+      (text.includes('strategy') || text.includes('trade') || text.includes('spread') || text.includes('option'));
 
     if (minPop !== null || asksAnalysisStrategy) {
       const outlook = text.includes('bull') ? 'bullish' : text.includes('bear') ? 'bearish' : (text.includes('volatil') ? 'volatile' : (text.includes('range') || text.includes('neutral') ? 'rangebound' : 'auto'));
       const strategyType = text.includes('calendar') ? 'calendar_spread' : null;
       const definedRiskOnly = !(text.includes('strangle') || text.includes('straddle') || text.includes('unlimited'));
-      const resolved = await this._resolveStrategyProposal({ symbol: matchedSym, minPop, outlook, strategyType, definedRiskOnly }, currentAppState);
+      const resolved = await this._resolveStrategyProposal({ symbol: matchedSym, minPop, outlook, strategyType, positionStyle, definedRiskOnly }, currentAppState);
       if (resolved) {
         return {
           reply: resolved.summary,

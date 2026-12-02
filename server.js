@@ -433,10 +433,16 @@ app.get('/api/paper/positions', requireAuth, (req, res) => {
   });
 });
 
-app.post('/api/paper/positions/ltp', requireAuth, (req, res) => {
+app.post('/api/paper/positions/ltp', requireAuth, async (req, res) => {
   try {
-    const { priceMap } = req.body;
-    paperTradeService.updatePositionsLtp(req.user.id, priceMap || {});
+    const { priceMap, spotPrice, symbol } = req.body || {};
+    const openPositions = paperTradeService.getPositions(req.user.id);
+    const spotHints = getSpotLookupMap();
+    if (symbol && Number(spotPrice) > 0) {
+      spotHints[String(symbol).toUpperCase()] = Number(spotPrice);
+    }
+    const enrichedMap = await AngelOneService.fetchMissingPositionQuotes(openPositions, priceMap || {}, spotHints);
+    paperTradeService.updatePositionsLtp(req.user.id, enrichedMap);
     const autoExited = paperTradeService.checkAndAutoExit(req.user.id);
     const positions = paperTradeService.getPositions(req.user.id);
     res.json({ positions, status: paperTradeService.getStatus(req.user.id), autoExited });
