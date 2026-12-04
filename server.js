@@ -469,19 +469,81 @@ app.post('/api/paper/positions/:id/roll', requireAuth, (req, res) => {
   }
 });
 
-app.post('/api/paper/order', requireAuth, (req, res) => {
+async function resolveLiveLegQuoteMap(legs = [], spotPrice = 0, defaultSymbol = 'NIFTY') {
+  const spotHints = {};
+  DEFAULT_UNDERLYINGS.forEach(u => { spotHints[u.symbol] = u.spot; });
+  if (defaultSymbol && Number(spotPrice) > 0) {
+    spotHints[String(defaultSymbol).toUpperCase()] = Number(spotPrice);
+  }
+  const normalized = (legs || []).map(l => ({
+    symbol: String(l.symbol || defaultSymbol || 'NIFTY').toUpperCase(),
+    expiry: l.expiry || 'Current',
+    strike: Number(l.strike),
+    optionType: String(l.optionType || 'CE').toUpperCase()
+  })).filter(l => l.strike > 0);
+  if (normalized.length === 0) return {};
+  return AngelOneService.fetchMissingPositionQuotes(normalized, {}, spotHints);
+}
+
+app.post('/api/paper/quote-lookup', requireAuth, async (req, res) => {
   try {
-    const result = paperTradeService.placeOrder(req.user.id, req.body);
+    const { legs = [], symbol = 'NIFTY', spotPrice = 0 } = req.body || {};
+    const quotes = await resolveLiveLegQuoteMap(legs, spotPrice, symbol);
+    const quotesByExpiry = {};
+    // Resolve per-expiry so calendar spreads (same strike, different expiry) never collide
+    const byExp = new Map();
+    (legs || []).forEach(l => {
+      const exp = l.expiry || 'Current';
+      if (!byExp.has(exp)) byExp.set(exp, []);
+      byExp.get(exp).push(l);
+    });
+    for (const [exp, expLegs] of byExp.entries()) {
+      const qMap = byExp.size === 1 ? quotes : await resolveLiveLegQuoteMap(expLegs, spotPrice, symbol);
+      expLegs.forEach(l => {
+        const sym = String(l.symbol || symbol || 'NIFTY').toUpperCase();
+        const opt = String(l.optionType || 'CE').toUpperCase();
+        const k = `${sym}|${Number(l.strike)}|${opt}`;
+        if (qMap[k] !== undefined) {
+          quotesByExpiry[`${sym}|${exp}|${Number(l.strike)}|${opt}`] = qMap[k];
+        }
+      });
+    }
+    res.json({ quotes, quotesByExpiry });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/paper/order', requireAuth, async (req, res) => {
+  try {
+    const body = { ...(req.body || {}) };
+    const quotes = await resolveLiveLegQuoteMap([body], body.spotPrice, body.symbol);
+    const sym = String(body.symbol || 'NIFTY').toUpperCase();
+    const key = `${sym}|${Number(body.strike)}|${String(body.optionType || 'CE').toUpperCase()}`;
+    const liveLtp = Number(quotes[key]);
+    if (Number.isFinite(liveLtp) && liveLtp > 0) {
+      body.price = liveLtp;
+    }
+    const result = paperTradeService.placeOrder(req.user.id, body);
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
-app.post('/api/paper/order/basket', requireAuth, (req, res) => {
+app.post('/api/paper/order/basket', requireAuth, async (req, res) => {
   try {
     const { legs, meta } = req.body;
-    const result = paperTradeService.placeBasketOrders(req.user.id, legs, meta || {});
+    const mObj = meta || {};
+    const quotes = await resolveLiveLegQuoteMap(legs || [], mObj.spotPrice, mObj.symbol);
+    const defaultSym = String(mObj.symbol || 'NIFTY').toUpperCase();
+    const enrichedLegs = (legs || []).map(l => {
+      const sym = String(l.symbol || defaultSym).toUpperCase();
+      const key = `${sym}|${Number(l.strike)}|${String(l.optionType || 'CE').toUpperCase()}`;
+      const liveLtp = Number(quotes[key]);
+      return (Number.isFinite(liveLtp) && liveLtp > 0) ? { ...l, price: liveLtp } : l;
+    });
+    const result = paperTradeService.placeBasketOrders(req.user.id, enrichedLegs, mObj);
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });

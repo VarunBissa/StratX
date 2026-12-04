@@ -81,6 +81,9 @@ class OptionAnalyzerApp {
 
     // Start live spot price micro-simulation / polling ticks
     this.startSpotSimulation();
+    if (this.isMarketOpen() && !this.eventSource) {
+      this.connectMarketStream();
+    }
 
     // Auto-reconnect when internet comes back online
     window.addEventListener('online', async () => {
@@ -126,8 +129,13 @@ class OptionAnalyzerApp {
     document.querySelectorAll('.mobile-nav-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === tabId));
     document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id === tabId));
 
-    if (tabId === 'tab-strategy' && this.chartManager) {
-      setTimeout(() => this.chartManager.resizeCanvas(), 50);
+    if (tabId === 'tab-strategy') {
+      this.syncLegsWithChain(this.chainData);
+      this.resolveOutOfWindowLegQuotes(true);
+      this.recalculateStrategy();
+      if (this.chartManager) {
+        setTimeout(() => this.chartManager.resizeCanvas(), 50);
+      }
     } else if (tabId === 'tab-option-chain') {
       setTimeout(() => {
         const target = document.querySelector('#optionChainTableBody .chain-spot-divider-row')
@@ -615,8 +623,10 @@ class OptionAnalyzerApp {
     if (select) select.value = this.currentUnderlying;
 
     this.updateSpotMetrics();
-    this.loadOptionChain().then(() => this.connectMarketStream());
-    this.applyStrategyTemplate('bull_call_spread');
+    this.loadOptionChain().then(() => {
+      this.connectMarketStream();
+      this.applyStrategyTemplate('bull_call_spread');
+    });
   }
 
   // Check if current time is within Indian Market Hours (NSE/BSE)
@@ -709,13 +719,16 @@ class OptionAnalyzerApp {
     }
 
     this.syncLegsWithChain(data);
+    this.resolveOutOfWindowLegQuotes(false);
     this.recalculateStrategy();
   }
 
   syncLegsWithChain(data) {
     if (!data || !Array.isArray(data.chain) || !Array.isArray(this.legs) || this.legs.length === 0) return;
+    const chainExp = data.selectedExpiry;
     for (const leg of this.legs) {
-      if (leg.manualPrice) continue;
+      if (leg.manualPrice || leg.customPrice) continue;
+      if (leg.expiry && chainExp && leg.expiry !== chainExp) continue;
       const row = data.chain.find(r => Number(r.strike) === Number(leg.strike));
       if (!row) continue;
       const side = leg.optionType === 'PE' ? (row.pe || {}) : (row.ce || {});
@@ -724,6 +737,61 @@ class OptionAnalyzerApp {
       if (ltp > 0) leg.price = parseFloat(ltp.toFixed(2));
       if (iv > 0) leg.iv = parseFloat(iv.toFixed(1));
     }
+  }
+
+  async resolveOutOfWindowLegQuotes(force = true) {
+    if (!Array.isArray(this.legs) || this.legs.length === 0) return;
+    const chainRows = this.chainData?.chain || [];
+    const chainExp = this.chainData?.selectedExpiry;
+    const missing = this.legs.filter(leg => {
+      if (leg.manualPrice || leg.customPrice) return false;
+      const diffExpiry = Boolean(leg.expiry && chainExp && leg.expiry !== chainExp);
+      const outOfWindow = !chainRows.some(r => Number(r.strike) === Number(leg.strike));
+      return diffExpiry || outOfWindow;
+    });
+    if (missing.length === 0) return;
+
+    const now = Date.now();
+    if (!force && this._lastOutWindowLookup && (now - this._lastOutWindowLookup) < 3000) return;
+    this._lastOutWindowLookup = now;
+
+    try {
+      const res = await StratXAuth.authFetch('/api/paper/quote-lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: this.currentUnderlying,
+          spotPrice: this.spotPrice,
+          legs: missing.map(l => ({
+            symbol: this.currentUnderlying,
+            expiry: l.expiry || this.currentExpiry,
+            strike: l.strike,
+            optionType: l.optionType
+          }))
+        })
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const quotesByExp = data.quotesByExpiry || {};
+      const quotes = data.quotes || {};
+      let updated = false;
+      this.legs.forEach(leg => {
+        if (leg.manualPrice || leg.customPrice) return;
+        const diffExpiry = Boolean(leg.expiry && chainExp && leg.expiry !== chainExp);
+        const outOfWindow = !chainRows.some(r => Number(r.strike) === Number(leg.strike));
+        if (!diffExpiry && !outOfWindow) return;
+        const exp = leg.expiry || this.currentExpiry || 'Current';
+        const opt = String(leg.optionType || 'CE').toUpperCase();
+        const expKey = `${this.currentUnderlying}|${exp}|${Number(leg.strike)}|${opt}`;
+        const plainKey = `${this.currentUnderlying}|${Number(leg.strike)}|${opt}`;
+        const liveLtp = Number(quotesByExp[expKey] ?? quotes[plainKey]);
+        if (Number.isFinite(liveLtp) && liveLtp > 0 && leg.price !== liveLtp) {
+          leg.price = parseFloat(liveLtp.toFixed(2));
+          updated = true;
+        }
+      });
+      if (updated) this.recalculateStrategy();
+    } catch (e) { /* ignore transient */ }
   }
 
   populateQuickAddStrikes(data) {
@@ -827,42 +895,78 @@ class OptionAnalyzerApp {
     );
 
     this.legs = legs;
+    this.syncLegsWithChain(this.chainData);
     const sel = document.getElementById('quickStrategySelect');
     if (sel && Array.from(sel.options).some(o => o.value === strategyId)) {
       sel.value = strategyId;
     }
     this.recalculateStrategy();
+    this.resolveOutOfWindowLegQuotes();
     this.showToast(`Applied preset: ${strategyId.replace(/_/g, ' ').toUpperCase()}`, 'info');
   }
 
   // Add a leg
   addLeg(legConfig) {
+    const optType = (legConfig.optionType || 'CE').toUpperCase();
+    const legExp = legConfig.expiry || this.currentExpiry;
+    const sameExp = !legExp || !this.chainData?.selectedExpiry || legExp === this.chainData.selectedExpiry;
+    const row = sameExp ? this.chainData?.chain?.find(r => Number(r.strike) === Number(legConfig.strike)) : null;
+    const side = row ? (optType === 'PE' ? row.pe : row.ce) : null;
+    const liveLtp = Number(side?.ltp);
+    const liveIv = Number(side?.iv);
+    const resolvedPrice = (!legConfig.customPrice && Number.isFinite(liveLtp) && liveLtp > 0)
+      ? parseFloat(liveLtp.toFixed(2))
+      : (Number(legConfig.price) || 50);
+    const resolvedIv = (Number.isFinite(liveIv) && liveIv > 0)
+      ? parseFloat(liveIv.toFixed(1))
+      : (legConfig.iv || 14.5);
+
     const newLeg = {
       id: 'leg_' + Date.now(),
       action: legConfig.action || 'BUY',
-      optionType: legConfig.optionType || 'CE',
+      optionType: optType,
       strike: legConfig.strike,
-      expiry: legConfig.expiry || this.currentExpiry,
+      expiry: legExp,
       lots: legConfig.lots || 1,
-      price: legConfig.price || 50,
-      iv: legConfig.iv || 14.5,
-      daysToExpiry: legConfig.daysToExpiry || 7
+      price: resolvedPrice,
+      iv: resolvedIv,
+      daysToExpiry: legConfig.daysToExpiry || this.chainData?.daysToExpiry || 7,
+      customPrice: Boolean(legConfig.customPrice)
     };
     this.legs.push(newLeg);
     this.recalculateStrategy();
+    if (!row && !newLeg.customPrice) this.resolveOutOfWindowLegQuotes(true);
     this.showToast(`Added ${newLeg.action} ${newLeg.strike} ${newLeg.optionType}`, 'success');
   }
 
-  // Quick add directly from option chain click
+  // Quick add directly from option chain click (reads live chainData at click time)
+  handleChainAction(mode, optionType, strike) {
+    const row = this.chainData?.chain?.find(r => Number(r.strike) === Number(strike));
+    const optType = (optionType || 'CE').toUpperCase();
+    const side = row ? (optType === 'PE' ? row.pe : row.ce) : null;
+    const price = Number(side?.ltp) || 0;
+    const iv = Number(side?.iv) || 14.5;
+    if (mode === 'PAPER') {
+      this.paperTrading?.placeSingleOrder({ action: 'BUY', optionType: optType, strike, price, iv });
+    } else {
+      this.quickAddLegFromChain(mode === 'SELL' ? 'SELL' : 'BUY', optType, strike, price, iv);
+    }
+  }
+
   quickAddLegFromChain(action, type, strike, price, iv) {
+    const optType = (type || 'CE').toUpperCase();
+    const row = this.chainData?.chain?.find(r => Number(r.strike) === Number(strike));
+    const side = row ? (optType === 'PE' ? row.pe : row.ce) : null;
+    const livePrice = Number(side?.ltp) > 0 ? Number(side.ltp) : price;
+    const liveIv = Number(side?.iv) > 0 ? Number(side.iv) : iv;
     this.addLeg({
       action,
-      optionType: type,
+      optionType: optType,
       strike,
       expiry: this.currentExpiry,
       lots: 1,
-      price,
-      iv,
+      price: livePrice,
+      iv: liveIv,
       daysToExpiry: this.chainData?.daysToExpiry || 7
     });
   }

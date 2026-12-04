@@ -47,19 +47,71 @@ class OptionChainManager {
       };
     };
 
+    const chgPct = Number(chainData.changePct) || 0;
+    const chgPts = spot > 0 ? ((spot * chgPct) / 100).toFixed(2) : '0.00';
+    const pillText = `${spot.toLocaleString('en-IN')} | ${chgPct >= 0 ? '+' : ''}${chgPts} (${chgPct >= 0 ? '+' : ''}${chgPct}%)`;
+
+    const structKey = `${chainData.symbol}|${chainData.selectedExpiry}|${chainData.chain.length}|${showGreeks ? 1 : 0}|${showDetails ? 1 : 0}|${spotInsertIdx}`;
+    if (this.renderedKey === structKey && this.tableBody.querySelector('tr.gd-chain-row')) {
+      const spotPill = this.tableBody.querySelector('[data-spot-pill]');
+      if (spotPill) spotPill.textContent = pillText;
+
+      chainData.chain.forEach((row) => {
+        const tr = this.tableBody.querySelector(`tr.gd-chain-row[data-strike="${row.strike}"]`);
+        if (!tr) return;
+        const ce = row.ce;
+        const pe = row.pe;
+        const cePct = fmtPct(ce);
+        const pePct = fmtPct(pe);
+        const ceOiPct = Math.min(100, Math.round(((ce.oi || 0) / maxOi) * 100));
+        const peOiPct = Math.min(100, Math.round(((pe.oi || 0) / maxOi) * 100));
+        const setTxt = (field, val) => {
+          const el = tr.querySelector(`[data-field="${field}"]`);
+          if (el && el.textContent !== String(val)) el.textContent = val;
+        };
+        setTxt('ce-gamma', ce.gamma);
+        setTxt('ce-iv', ce.iv);
+        setTxt('ce-theta', ce.theta);
+        setTxt('ce-delta', ce.delta);
+        setTxt('ce-oi', ce.oi.toLocaleString('en-IN'));
+        setTxt('ce-chg-oi', `${ce.chgOi >= 0 ? '+' : ''}${ce.chgOi.toLocaleString('en-IN')}`);
+        setTxt('ce-ltp', `₹${ce.ltp.toFixed(2)}`);
+        const cePctEl = tr.querySelector('[data-field="ce-pct"]');
+        if (cePctEl) {
+          cePctEl.textContent = cePct.text;
+          cePctEl.className = `gd-sub ${cePct.cls}`;
+        }
+        const ceBar = tr.querySelector('[data-field="ce-oi-bar"]');
+        if (ceBar) ceBar.style.width = `${ceOiPct}%`;
+        const peBar = tr.querySelector('[data-field="pe-oi-bar"]');
+        if (peBar) peBar.style.width = `${peOiPct}%`;
+
+        setTxt('pe-ltp', `₹${pe.ltp.toFixed(2)}`);
+        const pePctEl = tr.querySelector('[data-field="pe-pct"]');
+        if (pePctEl) {
+          pePctEl.textContent = pePct.text;
+          pePctEl.className = `gd-sub ${pePct.cls}`;
+        }
+        setTxt('pe-oi', pe.oi.toLocaleString('en-IN'));
+        setTxt('pe-chg-oi', `${pe.chgOi >= 0 ? '+' : ''}${pe.chgOi.toLocaleString('en-IN')}`);
+        setTxt('pe-delta', pe.delta);
+        setTxt('pe-theta', pe.theta);
+        setTxt('pe-iv', pe.iv);
+        setTxt('pe-gamma', pe.gamma);
+      });
+      return;
+    }
+
     let html = '';
 
     chainData.chain.forEach((row, idx) => {
       if (idx === spotInsertIdx) {
-        const chgPct = Number(chainData.changePct) || 0;
-        const chgPts = spot > 0 ? ((spot * chgPct) / 100).toFixed(2) : '0.00';
-        const pillText = `${spot.toLocaleString('en-IN')} | ${chgPct >= 0 ? '+' : ''}${chgPts} (${chgPct >= 0 ? '+' : ''}${chgPct}%)`;
         html += `
           <tr class="chain-spot-divider-row">
             <td colspan="${sideCols}" class="chain-spot-divider-cell"><div class="chain-spot-divider-line"></div></td>
             <td class="chain-spot-divider-cell chain-spot-center-cell">
               <div class="chain-spot-divider-line">
-                <span class="qc-spot-pill">${pillText}</span>
+                <span class="qc-spot-pill" data-spot-pill>${pillText}</span>
               </div>
             </td>
             <td colspan="${sideCols}" class="chain-spot-divider-cell"><div class="chain-spot-divider-line"></div></td>
@@ -85,28 +137,28 @@ class OptionChainManager {
       const putRowClass = isItmPut ? 'itm-put' : '';
 
       html += `
-        <tr class="gd-chain-row ${isAtm ? 'atm-row' : ''}">
+        <tr class="gd-chain-row ${isAtm ? 'atm-row' : ''}" data-strike="${strike}">
           <!-- CALL SIDE (Mirrored) -->
-          <td class="${callRowClass} col-greek" style="${greekStyle}">${ce.gamma}</td>
-          <td class="${callRowClass} col-detail" style="${detailStyle}">${ce.iv}</td>
-          <td class="${callRowClass} col-greek" style="${greekStyle}">${ce.theta}</td>
-          <td class="${callRowClass} col-greek" style="${greekStyle}">${ce.delta}</td>
+          <td class="${callRowClass} col-greek" style="${greekStyle}" data-field="ce-gamma">${ce.gamma}</td>
+          <td class="${callRowClass} col-detail" style="${detailStyle}" data-field="ce-iv">${ce.iv}</td>
+          <td class="${callRowClass} col-greek" style="${greekStyle}" data-field="ce-theta">${ce.theta}</td>
+          <td class="${callRowClass} col-greek" style="${greekStyle}" data-field="ce-delta">${ce.delta}</td>
           <td class="${callRowClass} col-detail" style="${detailStyle}">
             <div class="gd-stack-cell">
-              <span>${ce.oi.toLocaleString('en-IN')}</span>
-              <span class="gd-sub ${ceChgClass}">${ce.chgOi >= 0 ? '+' : ''}${ce.chgOi.toLocaleString('en-IN')}</span>
+              <span data-field="ce-oi">${ce.oi.toLocaleString('en-IN')}</span>
+              <span class="gd-sub ${ceChgClass}" data-field="ce-chg-oi">${ce.chgOi >= 0 ? '+' : ''}${ce.chgOi.toLocaleString('en-IN')}</span>
             </div>
           </td>
           <td class="${callRowClass}">
             <div class="gd-ltp-cell">
               <div class="gd-hover-actions">
-                <button class="btn-mini-trade btn-buy-mini" title="Add BUY CE" onclick="window.app.quickAddLegFromChain('BUY','CE',${strike},${ce.ltp},${ce.iv})">B</button>
-                <button class="btn-mini-trade btn-sell-mini" title="Add SELL CE" onclick="window.app.quickAddLegFromChain('SELL','CE',${strike},${ce.ltp},${ce.iv})">S</button>
-                <button class="btn-mini-trade btn-paper-mini" title="Paper BUY CE" onclick="window.app.paperTrading.placeSingleOrder({action:'BUY',optionType:'CE',strike:${strike},price:${ce.ltp},iv:${ce.iv}})">P</button>
+                <button class="btn-mini-trade btn-buy-mini" title="Add BUY CE" onclick="window.app.handleChainAction('BUY','CE',${strike})">B</button>
+                <button class="btn-mini-trade btn-sell-mini" title="Add SELL CE" onclick="window.app.handleChainAction('SELL','CE',${strike})">S</button>
+                <button class="btn-mini-trade btn-paper-mini" title="Paper BUY CE" onclick="window.app.handleChainAction('PAPER','CE',${strike})">P</button>
               </div>
               <div class="gd-stack-cell">
-                <strong>₹${ce.ltp.toFixed(2)}</strong>
-                <span class="gd-sub ${cePct.cls}">${cePct.text}</span>
+                <strong data-field="ce-ltp">₹${ce.ltp.toFixed(2)}</strong>
+                <span class="gd-sub ${cePct.cls}" data-field="ce-pct">${cePct.text}</span>
               </div>
             </div>
           </td>
@@ -116,8 +168,8 @@ class OptionChainManager {
             <div class="gd-strike-wrap">
               <span>${strike.toLocaleString('en-IN')}</span>
               <div class="qc-oi-dual">
-                <div class="qc-oi-left"><span style="width:${ceOiPct}%"></span></div>
-                <div class="qc-oi-right"><span style="width:${peOiPct}%"></span></div>
+                <div class="qc-oi-left"><span data-field="ce-oi-bar" style="width:${ceOiPct}%"></span></div>
+                <div class="qc-oi-right"><span data-field="pe-oi-bar" style="width:${peOiPct}%"></span></div>
               </div>
             </div>
           </td>
@@ -126,30 +178,31 @@ class OptionChainManager {
           <td class="${putRowClass}" style="text-align:left;">
             <div class="gd-ltp-cell gd-ltp-left">
               <div class="gd-stack-cell" style="align-items:flex-start;">
-                <strong>₹${pe.ltp.toFixed(2)}</strong>
-                <span class="gd-sub ${pePct.cls}">${pePct.text}</span>
+                <strong data-field="pe-ltp">₹${pe.ltp.toFixed(2)}</strong>
+                <span class="gd-sub ${pePct.cls}" data-field="pe-pct">${pePct.text}</span>
               </div>
               <div class="gd-hover-actions">
-                <button class="btn-mini-trade btn-buy-mini" title="Add BUY PE" onclick="window.app.quickAddLegFromChain('BUY','PE',${strike},${pe.ltp},${pe.iv})">B</button>
-                <button class="btn-mini-trade btn-sell-mini" title="Add SELL PE" onclick="window.app.quickAddLegFromChain('SELL','PE',${strike},${pe.ltp},${pe.iv})">S</button>
-                <button class="btn-mini-trade btn-paper-mini" title="Paper BUY PE" onclick="window.app.paperTrading.placeSingleOrder({action:'BUY',optionType:'PE',strike:${strike},price:${pe.ltp},iv:${pe.iv}})">P</button>
+                <button class="btn-mini-trade btn-buy-mini" title="Add BUY PE" onclick="window.app.handleChainAction('BUY','PE',${strike})">B</button>
+                <button class="btn-mini-trade btn-sell-mini" title="Add SELL PE" onclick="window.app.handleChainAction('SELL','PE',${strike})">S</button>
+                <button class="btn-mini-trade btn-paper-mini" title="Paper BUY PE" onclick="window.app.handleChainAction('PAPER','PE',${strike})">P</button>
               </div>
             </div>
           </td>
           <td class="${putRowClass} col-detail" style="${detailStyle} text-align:left;">
             <div class="gd-stack-cell" style="align-items:flex-start;">
-              <span>${pe.oi.toLocaleString('en-IN')}</span>
-              <span class="gd-sub ${peChgClass}">${pe.chgOi >= 0 ? '+' : ''}${pe.chgOi.toLocaleString('en-IN')}</span>
+              <span data-field="pe-oi">${pe.oi.toLocaleString('en-IN')}</span>
+              <span class="gd-sub ${peChgClass}" data-field="pe-chg-oi">${pe.chgOi >= 0 ? '+' : ''}${pe.chgOi.toLocaleString('en-IN')}</span>
             </div>
           </td>
-          <td class="${putRowClass} col-greek" style="${greekStyle} text-align:left;">${pe.delta}</td>
-          <td class="${putRowClass} col-greek" style="${greekStyle} text-align:left;">${pe.theta}</td>
-          <td class="${putRowClass} col-detail" style="${detailStyle} text-align:left;">${pe.iv}</td>
-          <td class="${putRowClass} col-greek" style="${greekStyle} text-align:left;">${pe.gamma}</td>
+          <td class="${putRowClass} col-greek" style="${greekStyle} text-align:left;" data-field="pe-delta">${pe.delta}</td>
+          <td class="${putRowClass} col-greek" style="${greekStyle} text-align:left;" data-field="pe-theta">${pe.theta}</td>
+          <td class="${putRowClass} col-detail" style="${detailStyle} text-align:left;" data-field="pe-iv">${pe.iv}</td>
+          <td class="${putRowClass} col-greek" style="${greekStyle} text-align:left;" data-field="pe-gamma">${pe.gamma}</td>
         </tr>
       `;
     });
 
+    this.renderedKey = structKey;
     this.tableBody.innerHTML = html;
   }
 }
