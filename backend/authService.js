@@ -107,6 +107,11 @@ class AuthService {
     };
   }
 
+  listUsers() {
+    const users = this.readUsers();
+    return users.map(u => this.sanitizeUser(u));
+  }
+
   migrateLegacyDataForUser(userId) {
     const userDir = path.join(USERS_DATA_DIR, userId);
     const markerFile = path.join(DATA_DIR, '.legacy-migrated');
@@ -504,7 +509,7 @@ function requireAuth(req, res, next) {
 
 function requireAdmin(req, res, next) {
   if (!req.user || req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Admin privileges required to modify server API keys.' });
+    return res.status(403).json({ error: 'Admin privileges required.' });
   }
   next();
 }

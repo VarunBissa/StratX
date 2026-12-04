@@ -104,6 +104,19 @@ class GeminiService {
         }
       },
       {
+        name: 'change_expiry',
+        description: 'Switch the active option chain expiry date and optionally update all legs in the Active Strategy Basket to that expiry. Use direction="next" (with steps=2 for "next to next") or pass an exact expiry string from availableExpiries.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            expiry: { type: 'STRING', description: 'Exact expiry string from availableExpiries (e.g. 22-DEC-2026)' },
+            direction: { type: 'STRING', enum: ['next', 'prev', 'current'], description: 'Relative expiry change from Selected Expiry or Active Basket expiry' },
+            steps: { type: 'INTEGER', description: 'Number of expiries to step (1 for next, 2 for next-to-next). Defaults to 1.' },
+            updateBasket: { type: 'BOOLEAN', description: 'Set true to also update all legs in the Active Strategy Basket to the new expiry and refresh their prices.' }
+          }
+        }
+      },
+      {
         name: 'adjust_target_view',
         description: 'Adjust target date or target underlying price for the payoff simulator.',
         parameters: {
@@ -318,7 +331,12 @@ class GeminiService {
   getSystemInstruction() {
     return `You are "AlphaQuant", an elite Option Strategy & Derivatives Quantitative Analyst embedded directly inside this Stock Option Strategy Analyzer web app.
 Your goals:
-1. STRICT INTENT FIDELITY: Always match the user's exact request:
+1. CONTEXT-FIRST REASONING: Always inspect \`CURRENT APP STATE\` (Underlying, Selected Expiry, Available Expiries, Active Tab, Active Legs, Open Paper Positions, Live Greeks & OI) and \`Conversation History\` before answering.
+   - NEVER repeat generic canned replies or the same strategy suggestion when the user asks a specific question or UI command.
+   - **Questions vs Commands**: If the user asks an informational question (e.g. "What's the next expiry?", "What is my delta?", "Which strike has max OI?"), answer directly in clear, natural prose using \`CURRENT APP STATE\` — do **NOT** call UI-changing tools (\`change_expiry\`, \`change_underlying\`, \`build_strategy\`, etc.) unless the user explicitly asks to change, switch, build, or execute.
+   - If the user explicitly asks to change/switch expiry (e.g. "change expiry to next", "next to next", or moving the active strategy basket to a new expiry), inspect \`Selected Expiry\`, \`Active Legs\`, and \`Available Expiries\`. Use \`steps: 2\` for "next to next", and set \`updateBasket: true\` whenever the user wants the active strategy basket / legs moved to that expiry.
+   - Always include a clear, natural-language reply alongside any tool call.
+2. STRICT INTENT FIDELITY: Always match the user's exact request:
    - If the user asks for **option buying** ("best option to buy", "option buying setup", "long call/put", "not option selling"), set \`positionStyle: "buy"\`. Prefer pure BUY-only setups (\`long_call\`, \`long_put\`, \`long_straddle\`, \`long_strangle\`) with NO \`SELL\` leg unless the user explicitly asks for a debit spread (\`bull_call_spread\` or \`bear_put_spread\`).
    - If the user asks for **option selling** ("option selling", "theta decay", "credit spread", "iron condor"), set \`positionStyle: "sell"\`.
    - NEVER invent a \`minPop\` target unless the user explicitly asks for a POP percentage (e.g. ">70% POP").
@@ -430,6 +448,60 @@ Your goals:
     const minPop = popMatch ? Number(popMatch[1] || popMatch[2]) : null;
     const knownSymbols = ['BANKNIFTY', 'FINNIFTY', 'NIFTY', 'SENSEX', 'RELIANCE', 'HDFCBANK', 'TCS', 'INFY', 'ICICIBANK'];
     const matchedSym = knownSymbols.find(s => text.includes(s.toLowerCase())) || appUnderlying;
+
+    // 0. Context-aware Expiry Queries & Switching
+    if (text.includes('expiry') && (text.includes('next') || text.includes('change') || text.includes('switch') || text.includes('prev') || text.includes('current') || text.includes('what') || text.includes('which') || text.includes('want'))) {
+      const expList = Array.isArray(currentAppState?.availableExpiries) ? currentAppState.availableExpiries : [];
+      const activeLegs = Array.isArray(currentAppState?.legs) ? currentAppState.legs : [];
+      const mentionsBasket = /\b(basket|strategy|legs?|active|positions?)\b/.test(text);
+      const baseExp = (mentionsBasket && activeLegs[0]?.expiry) ? activeLegs[0].expiry : (currentAppState?.selectedExpiry || expList[0] || 'Current');
+      const curIdx = Math.max(0, expList.indexOf(baseExp));
+      const matchedExact = expList.find(e => text.includes(e.toLowerCase()));
+      const isCommand = /\b(change|switch|set|select|move|go\s+to|load|want|update|put)\b/.test(text);
+      const steps = /next\s+to\s+(?:the\s+)?next/.test(text) ? 2 : 1;
+
+      let direction = 'next';
+      let targetExp = expList[Math.min(expList.length - 1, curIdx + steps)] || baseExp;
+      if (matchedExact) {
+        direction = null;
+        targetExp = matchedExact;
+      } else if (text.includes('prev') || text.includes('back')) {
+        direction = 'prev';
+        targetExp = expList[Math.max(0, curIdx - steps)] || baseExp;
+      } else if (text.includes('current') || text.includes('nearest') || text.includes('first')) {
+        direction = 'current';
+        targetExp = expList[0] || baseExp;
+      }
+
+      if (!isCommand) {
+        const nextExp = expList[curIdx + 1];
+        if (text.includes('next')) {
+          return {
+            reply: nextExp
+              ? `The current expiry for **${appUnderlying}** is **${baseExp}**, and the next available expiry is **${nextExp}**. Let me know if you'd like me to switch to it.`
+              : `The current expiry for **${appUnderlying}** is **${baseExp}**, which is already the furthest expiry available right now.`,
+            action: null,
+            actions: []
+          };
+        }
+        return {
+          reply: `The currently selected expiry for **${appUnderlying}** is **${baseExp}**${expList.length > 1 ? ` (available expiries: ${expList.join(', ')})` : ''}.`,
+          action: null,
+          actions: []
+        };
+      }
+
+      const params = {
+        ...(direction ? { direction, steps } : {}),
+        expiry: targetExp,
+        updateBasket: mentionsBasket || activeLegs.length > 0
+      };
+      return {
+        reply: `Updated **${appUnderlying}**${params.updateBasket ? ' and your active strategy basket' : ''} expiry from **${baseExp}** to **${targetExp}**.`,
+        action: { name: 'change_expiry', parameters: params },
+        actions: [{ name: 'change_expiry', parameters: params }]
+      };
+    }
 
     // 1. Side-by-side comparison
     if (text.includes('compare')) {
@@ -687,6 +759,8 @@ Your goals:
     const openPositions = Array.isArray(p.positions) ? p.positions.slice(0, 8) : [];
     return `CURRENT APP STATE:\n` +
       `- Underlying: ${currentAppState.underlying || 'NIFTY'} (Lot Size: ${currentAppState.lotSize || 'N/A'})\n` +
+      `- Selected Expiry: ${currentAppState.selectedExpiry || 'N/A'} | Available Expiries: ${JSON.stringify(currentAppState.availableExpiries || [])}\n` +
+      `- Active Tab: ${currentAppState.activeTab || 'tab-strategy'}\n` +
       `- Spot Price: ₹${currentAppState.spotPrice || 24350}\n` +
       `- Active Legs: ${JSON.stringify(currentAppState.legs || [])}\n` +
       `- Strategy Metrics: Max Profit: ${currentAppState.maxProfit || 'N/A'}, Max Loss: ${currentAppState.maxLoss || 'N/A'}, POP: ${currentAppState.pop || 'N/A'}\n` +
@@ -758,9 +832,27 @@ Your goals:
     }
 
     const combinedSummary = summaries.join('\n\n');
+    const describeAction = (act) => {
+      const p = act.parameters || {};
+      const sym = currentAppState?.underlying || 'NIFTY';
+      if (act.name === 'change_expiry') {
+        const list = currentAppState?.availableExpiries || [];
+        const cur = currentAppState?.selectedExpiry || list[0] || 'Current';
+        const idx = Math.max(0, list.indexOf(cur));
+        const next = p.expiry || (p.direction === 'next' ? list[Math.min(list.length - 1, idx + 1)] : p.direction === 'prev' ? list[Math.max(0, idx - 1)] : list[0]) || 'next expiry';
+        return `Switched **${sym}** expiry from **${cur}** to **${next}**.`;
+      }
+      if (act.name === 'change_underlying') return `Switched the active underlying to **${p.symbol || sym}**.`;
+      if (act.name === 'build_strategy') return `Built **${p.strategyName || 'strategy'}** on **${p.underlying || sym}**.`;
+      if (act.name === 'add_leg') return `Added **${p.action || 'BUY'} ${p.strike || ''} ${p.optionType || 'CE'}** to your strategy basket.`;
+      if (act.name === 'remove_leg') return p.removeAll ? 'Cleared all legs from your strategy basket.' : 'Removed the selected leg from your strategy basket.';
+      if (act.name === 'place_paper_trade') return `Executed virtual paper order on **${sym}**.`;
+      if (act.name === 'square_off_position') return p.squareOffAll ? 'Squared off all open paper positions.' : 'Squared off the selected paper position.';
+      return `Updated **${sym}** workspace per your request.`;
+    };
     const reply = textReply
       ? (combinedSummary && !textReply.includes('Win Rate:') ? `${textReply}\n\n${combinedSummary}` : textReply)
-      : (combinedSummary || (remainingActions.length ? 'Strategy action dispatched.' : ''));
+      : (combinedSummary || (remainingActions.length ? remainingActions.map(describeAction).join(' ') : ''));
     return {
       reply,
       action: remainingActions[0] || null,

@@ -580,6 +580,57 @@ app.get('/api/paper/ledger', requireAuth, (req, res) => {
 });
 
 // -------------------------------------------------------------
+// Admin Endpoints: View All Registered Users' P&L & Ledgers, Clear Ledgers
+// -------------------------------------------------------------
+app.get('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
+  try {
+    const users = authService.listUsers().map(u => {
+      const status = paperTradeService.getStatus(u.id);
+      const ledger = paperTradeService.getLedger(u.id);
+      return {
+        ...u,
+        status,
+        totalTrades: ledger.summary.totalTrades,
+        winRate: ledger.summary.winRate,
+        totalCharges: ledger.summary.totalCharges
+      };
+    });
+    res.json({ users });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/admin/users/:userId/ledger', requireAuth, requireAdmin, (req, res) => {
+  try {
+    const targetUser = authService.getUserById(req.params.userId);
+    if (!targetUser) return res.status(404).json({ error: 'User not found' });
+    const { period, month, from, to } = req.query;
+    const ledger = paperTradeService.getLedger(targetUser.id, { period, month, from, to });
+    const status = paperTradeService.getStatus(targetUser.id);
+    const positions = paperTradeService.getPositions(targetUser.id);
+    res.json({ user: targetUser, status, positions, ...ledger });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/admin/users/:userId/ledger', requireAuth, requireAdmin, (req, res) => {
+  try {
+    const targetUser = authService.getUserById(req.params.userId);
+    if (!targetUser) return res.status(404).json({ error: 'User not found' });
+    const result = paperTradeService.clearLedger(targetUser.id);
+    res.json({
+      message: `Cleared ${result.clearedCount} ledger trade(s) for ${targetUser.username}`,
+      userId: targetUser.id,
+      ...result
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// -------------------------------------------------------------
 // Saved Strategy Baskets Endpoints (Per-User)
 // -------------------------------------------------------------
 app.get('/api/baskets', requireAuth, (req, res) => {

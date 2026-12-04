@@ -2282,6 +2282,34 @@ select.styled-select,
   margin-bottom: 6px;
 }
 
+.admin-ledger-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: rgba(56, 139, 253, 0.06);
+}
+
+.admin-ledger-user-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-ledger-select {
+  min-width: 220px;
+  max-width: 100%;
+  flex: 1;
+}
+
 .ledger-toolbar {
   display: flex;
   justify-content: space-between;
@@ -2296,6 +2324,186 @@ select.styled-select,
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.ledger-tabs .btn-sm,
+.ledger-filters .btn-sm {
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  #ledgerModal .modal-body {
+    padding: 12px;
+  }
+  .admin-ledger-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .admin-ledger-user-row {
+    width: 100%;
+  }
+  .admin-ledger-select {
+    width: 100%;
+    min-width: 0;
+  }
+  .admin-ledger-clear-btn {
+    width: 100%;
+    text-align: center;
+  }
+  .ledger-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .ledger-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    width: 100%;
+  }
+  .ledger-tabs .btn-sm {
+    width: 100%;
+    text-align: center;
+    padding: 7px 6px;
+    font-size: 11px;
+  }
+  .ledger-filters {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: 6px;
+    width: 100%;
+  }
+  .ledger-filters input[type="month"] {
+    min-width: 0;
+    width: 100%;
+  }
+  .ledger-filters .btn-sm {
+    padding: 7px 8px;
+    font-size: 11px;
+  }
+  .ledger-summary-strip {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px 12px;
+  }
+}
+
+.ledger-cal-detail {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  font-size: 12px;
+  margin-bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ledger-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+.ledger-cal-hdr {
+  text-align: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding: 2px 0 4px 0;
+}
+
+.ledger-cal-tile {
+  min-height: 44px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.15s ease;
+  user-select: none;
+}
+
+.ledger-cal-tile:hover,
+.ledger-cal-tile.active {
+  border-color: #58a6ff;
+  transform: translateY(-1px);
+}
+
+.ledger-cal-tile.empty {
+  background: transparent;
+  border-color: transparent;
+  cursor: default;
+}
+
+.ledger-cal-tile.win-1 { background: rgba(46, 160, 67, 0.14); border-color: rgba(46, 160, 67, 0.35); }
+.ledger-cal-tile.win-2 { background: rgba(46, 160, 67, 0.30); border-color: rgba(46, 160, 67, 0.55); }
+.ledger-cal-tile.loss-1 { background: rgba(248, 81, 73, 0.14); border-color: rgba(248, 81, 73, 0.35); }
+.ledger-cal-tile.loss-2 { background: rgba(248, 81, 73, 0.30); border-color: rgba(248, 81, 73, 0.55); }
+
+.ledger-cal-day {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.ledger-cal-pnl {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ledger-admin-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-user-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-card);
+  padding: 10px 12px;
+}
+
+.admin-user-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.admin-user-card-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  font-size: 11px;
+  margin-bottom: 8px;
+}
+
+.admin-win-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(248, 81, 73, 0.35);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.admin-win-bar > span {
+  display: block;
+  height: 100%;
+  background: #2ea043;
 }
 
 .ledger-view-btn.active {

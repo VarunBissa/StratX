@@ -394,11 +394,29 @@ class AiCopilotClient {
 
   _buildActionPillsHtml(actions) {
     const list = Array.isArray(actions) ? actions : (actions ? [actions] : []);
+    const formatPill = (a) => {
+      const p = a.parameters || {};
+      switch (a.name) {
+        case 'change_expiry': return `Expiry switched${p.expiry ? ` to <strong>${p.expiry}</strong>` : ` (${p.direction || 'next'})`}`;
+        case 'change_underlying': return `Underlying: <strong>${p.symbol || ''}</strong>`;
+        case 'build_strategy': return `Built <strong>${p.strategyName || 'Strategy'}</strong>`;
+        case 'add_leg': return `Added <strong>${p.action || 'BUY'} ${p.strike || ''} ${p.optionType || 'CE'}</strong>`;
+        case 'remove_leg': return p.removeAll ? 'Basket cleared' : 'Leg removed';
+        case 'adjust_target_view': return 'Payoff view updated';
+        case 'place_paper_trade': return 'Paper order executed';
+        case 'square_off_position': return p.squareOffAll ? 'All positions squared off' : 'Position squared off';
+        case 'save_basket': return `Saved basket${p.name ? `: <strong>${p.name}</strong>` : ''}`;
+        case 'load_basket': return `Loaded basket${p.name ? `: <strong>${p.name}</strong>` : ''}`;
+        case 'create_alert': return 'Alert created';
+        case 'set_position_risk': return 'SL / Target updated';
+        default: return a.name.replace(/_/g, ' ');
+      }
+    };
     return list
       .filter(Boolean)
       .map(a => `
         <div class="action-pill">
-          ⚡ Action Executed: <strong>${a.name}</strong> (${JSON.stringify(a.parameters || {})})
+          ✓ ${formatPill(a)}
         </div>
       `)
       .join('');

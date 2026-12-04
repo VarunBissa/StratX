@@ -1247,12 +1247,16 @@ class OptionAnalyzerApp {
 
     return {
       underlying: this.currentUnderlying,
+      selectedExpiry: this.currentExpiry || this.chainData?.selectedExpiry || '',
+      availableExpiries: (this.availableExpiries || []).map(e => e.formatted),
+      activeTab: document.querySelector('.tab-btn.active')?.getAttribute('data-tab') || 'tab-strategy',
       spotPrice: this.spotPrice,
       lotSize: this.lotSize,
       legs: this.legs.map(l => ({
         action: l.action,
         type: l.optionType,
         strike: l.strike,
+        expiry: l.expiry || this.currentExpiry,
         lots: l.lots,
         price: l.price
       })),
@@ -1395,6 +1399,48 @@ class OptionAnalyzerApp {
       case 'change_underlying': {
         if (params.symbol) {
           await this.selectUnderlying(params.symbol);
+        }
+        break;
+      }
+
+      case 'change_expiry': {
+        const list = (this.availableExpiries || []).map(e => e.formatted);
+        if (list.length === 0) break;
+        const steps = Math.max(1, parseInt(params.steps, 10) || 1);
+        const baseExp = (params.updateBasket && this.legs[0]?.expiry) ? this.legs[0].expiry : this.currentExpiry;
+        const curIdx = Math.max(0, list.indexOf(baseExp));
+        let targetExp = params.expiry && list.includes(params.expiry) ? params.expiry : null;
+        if (!targetExp) {
+          if (params.direction === 'next') {
+            targetExp = list[Math.min(list.length - 1, curIdx + steps)];
+          } else if (params.direction === 'prev') {
+            targetExp = list[Math.max(0, curIdx - steps)];
+          } else if (params.direction === 'current') {
+            targetExp = list[0];
+          }
+        }
+        if (targetExp) {
+          const expChanged = targetExp !== this.currentExpiry;
+          this.currentExpiry = targetExp;
+          const expSel = document.getElementById('expirySelect');
+          if (expSel) expSel.value = targetExp;
+          if (expChanged) {
+            await this.loadOptionChain();
+            this.connectMarketStream();
+          }
+          if ((params.updateBasket || this.legs.length > 0) && this.legs.length > 0) {
+            const newDte = this.chainData?.daysToExpiry || 7;
+            this.legs.forEach(l => {
+              l.expiry = targetExp;
+              l.daysToExpiry = newDte;
+              l.customPrice = false;
+              l.manualPrice = false;
+            });
+            this.syncLegsWithChain(this.chainData);
+            this.resolveOutOfWindowLegQuotes(true);
+            this.recalculateStrategy();
+          }
+          this.showToast(`Switched expiry to ${targetExp}`, 'info');
         }
         break;
       }

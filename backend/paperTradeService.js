@@ -761,6 +761,16 @@ class PaperTradeService {
     };
   }
 
+  clearLedger(userId) {
+    const files = this.getUserFiles(userId);
+    const existing = this.readJson(files.ledger, []);
+    this.writeJson(files.ledger, []);
+    return {
+      clearedCount: existing.length,
+      status: this.getStatus(userId)
+    };
+  }
+
   // -------------------------------------------------------------
   // Saved Strategy Baskets
   // -------------------------------------------------------------
