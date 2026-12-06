@@ -12,6 +12,7 @@ const {
 const geminiService = require('./backend/geminiService');
 const paperTradeService = require('./backend/paperTradeService');
 const backtestService = require('./backend/backtestService');
+const stockAnalyticsService = require('./backend/stockAnalyticsService');
 const emailService = require('./backend/emailService');
 const AlertService = require('./backend/alertService');
 const { authService, requireAuth, requireAdmin } = require('./backend/authService');
@@ -787,6 +788,121 @@ app.delete('/api/alerts/:id', requireAuth, (req, res) => {
 
 app.get('/api/backtest/history', requireAuth, (req, res) => {
   res.json({ history: backtestService.getHistory(req.user.id) });
+});
+
+// -------------------------------------------------------------
+// Dedicated Stock Research & Analytics Endpoints
+// -------------------------------------------------------------
+app.get('/api/stocks/search', requireAuth, async (req, res) => {
+  try {
+    const q = String(req.query.q || '');
+    const limit = Math.min(25, Math.max(1, parseInt(req.query.limit, 10) || 15));
+    const results = await AngelOneService.searchStocks(q, limit);
+    res.json({ data: results });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/stocks/:symbol/overview', requireAuth, async (req, res) => {
+  try {
+    const overview = await AngelOneService.getStockOverview(req.params.symbol);
+    res.json(overview);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/stocks/:symbol/fundamentals', requireAuth, async (req, res) => {
+  try {
+    const data = await stockAnalyticsService.getFundamentals(req.params.symbol);
+    res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/stocks/:symbol/candles', requireAuth, async (req, res) => {
+  try {
+    const interval = req.query.interval || 'FIVE_MINUTE';
+    const meta = await AngelOneService.resolveUnderlyingMeta(req.params.symbol);
+    const overview = await AngelOneService.getStockOverview(meta.symbol);
+    const anchor = Number(overview.ltp) || 1000;
+    let candles = null;
+    if (AngelOneService.isAuthenticated && meta.spotToken) {
+      const daysBack = interval === 'ONE_DAY' ? 240 : (interval === 'ONE_HOUR' ? 20 : 5);
+      const toDate = new Date();
+      const fromDate = new Date(toDate.getTime() - daysBack * 24 * 60 * 60 * 1000);
+      const fmt = (d, tm) => `${d.toISOString().split('T')[0]} ${tm}`;
+      candles = await AngelOneService.fetchHistoricalCandles(meta.exchange, meta.spotToken, interval, fmt(fromDate, '09:15'), fmt(toDate, '15:30'));
+    }
+    if (Array.isArray(candles) && candles.length >= 2) {
+      return res.json({ source: 'Live Candles', candles: candles.slice(-220) });
+    }
+    const synth = [];
+    let p = anchor * 0.96;
+    const now = Date.now();
+    const stepMs = interval === 'ONE_DAY' ? 86400000 : 300000;
+    for (let i = 60; i >= 1; i--) {
+      const open = p;
+      const close = Math.max(1, i === 1 ? anchor : open + (Math.sin(i * 0.45) * 0.008 + ((anchor - p) / anchor) * 0.12) * anchor);
+      const high = Math.max(open, close) * 1.007;
+      const low = Math.max(1, Math.min(open, close) * 0.993);
+      const t = new Date(now - i * stepMs);
+      synth.push({
+        ts: t.toISOString(),
+        date: t.toISOString().split('T')[0],
+        open: parseFloat(open.toFixed(2)),
+        high: parseFloat(high.toFixed(2)),
+        low: parseFloat(low.toFixed(2)),
+        close: parseFloat(close.toFixed(2)),
+        volume: Math.round(12000 + Math.random() * 8000)
+      });
+      p = close;
+    }
+    res.json({ source: 'Simulated Candles', candles: synth });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/stocks/:symbol/technicals', requireAuth, async (req, res) => {
+  try {
+    const meta = await AngelOneService.resolveUnderlyingMeta(req.params.symbol);
+    const overview = await AngelOneService.getStockOverview(meta.symbol);
+    const anchor = Number(overview.ltp) || 1000;
+    let candles = null;
+    if (AngelOneService.isAuthenticated && meta.spotToken) {
+      const toDate = new Date();
+      const fromDate = new Date(toDate.getTime() - 260 * 24 * 60 * 60 * 1000);
+      const fmt = (d, tm) => `${d.toISOString().split('T')[0]} ${tm}`;
+      candles = await AngelOneService.fetchHistoricalCandles(meta.exchange, meta.spotToken, 'ONE_DAY', fmt(fromDate, '09:15'), fmt(toDate, '15:30'));
+    }
+    let source = 'Daily Candles';
+    if (!Array.isArray(candles) || candles.length < 15) {
+      source = 'Estimated Daily Candles';
+      candles = [];
+      let p = anchor * 0.92;
+      const now = Date.now();
+      for (let i = 90; i >= 1; i--) {
+        const open = p;
+        const close = Math.max(1, i === 1 ? anchor : open + (Math.sin(i * 0.35) * 0.01 + ((anchor - p) / anchor) * 0.08) * anchor);
+        candles.push({
+          date: new Date(now - i * 86400000).toISOString().split('T')[0],
+          open: parseFloat(open.toFixed(2)),
+          high: parseFloat((Math.max(open, close) * 1.012).toFixed(2)),
+          low: parseFloat((Math.min(open, close) * 0.988).toFixed(2)),
+          close: parseFloat(close.toFixed(2)),
+          volume: 50000
+        });
+        p = close;
+      }
+    }
+    const technicals = stockAnalyticsService.computeTechnicals(candles, overview.ltp);
+    res.json({ symbol: meta.symbol, ltp: overview.ltp, source, ...technicals });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 // Serve frontend for all standard routes

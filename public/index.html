@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>StratX | Professional Option Strategy Analyzer</title>
   <link rel="icon" type="image/svg+xml" href="images/stratx-logo.svg">
-  <link rel="stylesheet" href="css/style.css?v=20261128z3">
+  <link rel="stylesheet" href="css/style.css?v=20261206b">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -27,7 +27,7 @@
       <!-- Underlying & Expiry Selectors -->
       <div class="control-group">
         <div class="selector-box">
-          <label for="underlyingSelect">UNDERLYING</label>
+          <label for="underlyingSelect">INDEX</label>
           <select id="underlyingSelect" class="styled-select"></select>
         </div>
 
@@ -119,7 +119,144 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
           Trade Backtest
         </button>
+        <button class="tab-btn" data-tab="tab-stock-options">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          Stock Options
+        </button>
       </nav>
+
+      <!-- TAB 6: STOCK OPTIONS & EQUITY RESEARCH -->
+      <div class="tab-content" id="tab-stock-options">
+        <div class="stock-tab-search-banner">
+          <div class="stock-search-box" id="stockSearchWrap" style="flex:1; width:100%;">
+            <div class="stock-search-input-wrap">
+              <svg class="stock-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="text" id="stockSearchInput" class="styled-input stock-search-input" placeholder="Search NSE stock (e.g. RELIANCE, HDFCBANK, TCS, SBIN)..." autocomplete="off">
+              <button type="button" id="btnClearStockSearch" class="stock-search-clear" style="display:none;" title="Clear">&times;</button>
+            </div>
+            <div id="stockSearchDropdown" class="stock-search-dropdown" style="display:none;"></div>
+          </div>
+        </div>
+
+        <div id="stockEmptyPrompt" class="stock-empty-prompt">
+          <strong>Search any NSE Stock above</strong>
+          <span>View Live Chart, Fundamentals, Technicals &amp; Stock Option Chain in one place.</span>
+        </div>
+
+        <section id="stockDetailView" class="stock-detail-view" style="display:none;">
+          <div class="stock-detail-header">
+            <div class="stock-detail-title-row">
+              <div class="stock-identity">
+                <strong id="sdSymbol" style="font-size:18px;">--</strong>
+                <span id="sdName" style="font-size:12px; color:var(--text-muted);">--</span>
+                <span id="sdLotBadge" class="paper-pill" style="display:none;">Lot: --</span>
+              </div>
+            </div>
+            <div class="stock-detail-price-row">
+              <div class="stock-price-block">
+                <strong id="sdLtp" style="font-size:20px; font-family:var(--font-mono);">₹--</strong>
+                <span id="sdChange" style="font-size:12px; font-family:var(--font-mono);">--</span>
+              </div>
+              <button type="button" id="btnStockChainToggle" class="btn-sm btn-primary stock-chain-btn" title="Open Live Stock Option Chain">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                <span>Option Chain</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="stock-tabs" id="stockDetailTabs">
+            <button type="button" class="btn-sm stock-tab-btn active" data-sd-tab="overview">Overview &amp; Live Chart</button>
+            <button type="button" class="btn-sm stock-tab-btn" data-sd-tab="fundamentals">Fundamentals</button>
+            <button type="button" class="btn-sm stock-tab-btn" data-sd-tab="technicals">Technicals</button>
+            <button type="button" class="btn-sm stock-tab-btn" data-sd-tab="chain" id="sdChainTabBtn">Option Chain</button>
+          </div>
+
+          <!-- Tab 1: Overview & Live Chart -->
+          <div class="stock-tab-pane active" id="sdPaneOverview">
+            <div class="stock-chart-toolbar">
+              <span id="sdChartSource" style="font-size:11px; color:var(--text-muted);">Live Candles</span>
+              <div style="display:flex; gap:4px;">
+                <button type="button" class="btn-sm sd-interval-btn active" data-int="FIVE_MINUTE">5m</button>
+                <button type="button" class="btn-sm sd-interval-btn" data-int="FIFTEEN_MINUTE">15m</button>
+                <button type="button" class="btn-sm sd-interval-btn" data-int="ONE_HOUR">1h</button>
+                <button type="button" class="btn-sm sd-interval-btn" data-int="ONE_DAY">1D</button>
+              </div>
+            </div>
+            <div class="stock-canvas-wrap">
+              <canvas id="stockOverviewCanvas"></canvas>
+            </div>
+            <div class="stock-ohlc-strip" id="sdOhlcStrip">
+              <div>Open: <strong id="sdOpen">--</strong></div>
+              <div>High: <strong id="sdHigh">--</strong></div>
+              <div>Low: <strong id="sdLow">--</strong></div>
+              <div>Prev Close: <strong id="sdClose">--</strong></div>
+              <div>Volume: <strong id="sdVolume">--</strong></div>
+            </div>
+          </div>
+
+          <!-- Tab 2: Fundamentals -->
+          <div class="stock-tab-pane" id="sdPaneFundamentals" style="display:none;">
+            <div id="sdFundamentalsContent" class="stock-fund-grid"></div>
+          </div>
+
+          <!-- Tab 3: Technicals -->
+          <div class="stock-tab-pane" id="sdPaneTechnicals" style="display:none;">
+            <div id="sdTechnicalsContent"></div>
+          </div>
+
+          <!-- Tab 4: Live Stock Option Chain -->
+          <div class="stock-tab-pane" id="sdPaneChain" style="display:none;">
+            <div id="sdNoOptionsMsg" class="empty-state" style="display:none; padding:24px; text-align:center;">
+              This equity does not have NSE F&amp;O option contracts. Use Overview, Fundamentals, or Technicals above.
+            </div>
+            <div id="sdChainWorkspace">
+              <div class="chain-header-bar" style="margin-bottom:8px;">
+                <div class="chain-stats-strip">
+                  <div class="chain-stat">Expiry: <select id="sdExpirySelect" class="styled-select-sm" style="margin-left:4px;"></select></div>
+                  <div class="chain-stat">PCR: <strong id="sdChainPcr">--</strong></div>
+                  <div class="chain-stat">Max Pain: <strong id="sdChainMaxPain">--</strong></div>
+                  <div class="chain-stat">Total Call OI: <strong id="sdChainTotalCeOi">--</strong></div>
+                  <div class="chain-stat">Total Put OI: <strong id="sdChainTotalPeOi">--</strong></div>
+                </div>
+                <div class="chain-controls">
+                  <label class="mobile-chain-toggle"><input type="checkbox" id="sdChkShowChainDetails"> Show OI/Vol/IV</label>
+                  <label><input type="checkbox" id="sdChkShowGreeks"> Show Greeks</label>
+                  <button type="button" id="sdBtnRefreshChain" class="btn-sm" title="Refresh Market Feed">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+                    Refresh
+                  </button>
+                </div>
+              </div>
+              <div class="table-responsive chain-table-container">
+                <table class="styled-table chain-table groww-desktop-chain" id="sdOptionChainTable">
+                  <thead>
+                    <tr class="chain-sub-header">
+                      <th class="col-greek">CALL GAMMA</th>
+                      <th class="col-detail">CALL IV</th>
+                      <th class="col-greek">CALL THETA</th>
+                      <th class="col-greek">CALL DELTA</th>
+                      <th class="col-detail">CALL OI</th>
+                      <th>CALL LTP</th>
+                      <th style="text-align: center;">STRIKE</th>
+                      <th style="text-align: left;">PUT LTP</th>
+                      <th class="col-detail" style="text-align: left;">PUT OI</th>
+                      <th class="col-greek" style="text-align: left;">PUT DELTA</th>
+                      <th class="col-greek" style="text-align: left;">PUT THETA</th>
+                      <th class="col-detail" style="text-align: left;">PUT IV</th>
+                      <th class="col-greek" style="text-align: left;">PUT GAMMA</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sdOptionChainBody">
+                    <tr>
+                      <td colspan="13" class="loading-cell">Loading live option chain...</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
 
       <!-- TAB 1: STRATEGY ANALYZER & PAYOFF -->
       <div class="tab-content active" id="tab-strategy">
@@ -1101,6 +1238,10 @@
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="m8 12 8 0"/><path d="m12 8 0 8"/></svg>
       <span>Greeks</span>
     </button>
+    <button type="button" class="mobile-nav-btn" data-tab="tab-stock-options">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <span>Stocks</span>
+    </button>
     <button type="button" class="mobile-nav-btn" data-tab="tab-backtest">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
       <span>Backtest</span>
@@ -1117,7 +1258,7 @@
   <script src="js/chartManager.js"></script>
   <script src="js/oiDashboard.js?v=20261128z4"></script>
   <script src="js/ivSkewChart.js"></script>
-  <script src="js/optionChain.js?v=20261128q"></script>
+  <script src="js/optionChain.js?v=20261205a"></script>
   <script src="js/quickChainDrawer.js?v=20261128n"></script>
   <script src="js/basketManager.js?v=20261128b"></script>
   <script src="js/positionChart.js?v=20261128z4"></script>
@@ -1126,6 +1267,7 @@
   <script src="js/ledgerView.js?v=20261128b"></script>
   <script src="js/alertManager.js?v=20261128b"></script>
   <script src="js/aiAgent.js?v=20261128b"></script>
-  <script src="js/app.js?v=20261128z3"></script>
+  <script src="js/stockDetail.js?v=20261206a"></script>
+  <script src="js/app.js?v=20261205a"></script>
 </body>
 </html>

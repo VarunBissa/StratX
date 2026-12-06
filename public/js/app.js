@@ -48,6 +48,7 @@ class OptionAnalyzerApp {
     this.backtestEngine = new BacktestEngine(this);
     this.ledgerView = new LedgerViewManager(this);
     this.alertManager = new AlertManager(this);
+    this.stockDetail = typeof StockDetailManager !== 'undefined' ? new StockDetailManager(this) : null;
 
     this.initTheme();
     this.initUiEvents();
@@ -128,6 +129,9 @@ class OptionAnalyzerApp {
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === tabId));
     document.querySelectorAll('.mobile-nav-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === tabId));
     document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id === tabId));
+
+    const fab = document.getElementById('mobileChainFab');
+    if (fab) fab.style.display = tabId === 'tab-stock-options' ? 'none' : '';
 
     if (tabId === 'tab-strategy') {
       this.syncLegsWithChain(this.chainData);
@@ -593,7 +597,9 @@ class OptionAnalyzerApp {
       const select = document.getElementById('underlyingSelect');
       if (select) {
         select.innerHTML = '';
-        this.underlyings.forEach(u => {
+        const indexList = this.underlyings.filter(u => u.isIndex !== false);
+        const listToUse = indexList.length > 0 ? indexList : this.underlyings;
+        listToUse.forEach(u => {
           const opt = document.createElement('option');
           opt.value = u.symbol;
           opt.textContent = `${u.name} (${u.symbol})`;

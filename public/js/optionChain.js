@@ -5,8 +5,11 @@
  */
 
 class OptionChainManager {
-  constructor(tableBodyId) {
+  constructor(tableBodyId, opts = {}) {
     this.tableBody = document.getElementById(tableBodyId);
+    this.tableId = opts.tableId || 'optionChainTable';
+    this.handler = opts.handler || 'window.app.handleChainAction';
+    this.detailsChkId = opts.detailsChkId || 'chkShowChainDetails';
     this.chainData = null;
     this.showGreeks = true;
     this.onAddLegCallback = null;
@@ -16,12 +19,12 @@ class OptionChainManager {
     this.chainData = chainData;
     this.showGreeks = showGreeks;
     const isMobile = window.innerWidth <= 768;
-    const showDetails = !isMobile || Boolean(document.getElementById('chkShowChainDetails')?.checked);
+    const showDetails = !isMobile || Boolean(document.getElementById(this.detailsChkId)?.checked);
 
-    document.querySelectorAll('#optionChainTable .col-greek').forEach(el => {
+    document.querySelectorAll(`#${this.tableId} .col-greek`).forEach(el => {
       el.style.display = showGreeks ? '' : 'none';
     });
-    document.querySelectorAll('#optionChainTable .col-detail').forEach(el => {
+    document.querySelectorAll(`#${this.tableId} .col-detail`).forEach(el => {
       el.style.display = showDetails ? '' : 'none';
     });
 
@@ -152,9 +155,9 @@ class OptionChainManager {
           <td class="${callRowClass}">
             <div class="gd-ltp-cell">
               <div class="gd-hover-actions">
-                <button class="btn-mini-trade btn-buy-mini" title="Add BUY CE" onclick="window.app.handleChainAction('BUY','CE',${strike})">B</button>
-                <button class="btn-mini-trade btn-sell-mini" title="Add SELL CE" onclick="window.app.handleChainAction('SELL','CE',${strike})">S</button>
-                <button class="btn-mini-trade btn-paper-mini" title="Paper BUY CE" onclick="window.app.handleChainAction('PAPER','CE',${strike})">P</button>
+                <button class="btn-mini-trade btn-buy-mini" title="Add BUY CE" onclick="${this.handler}('BUY','CE',${strike})">B</button>
+                <button class="btn-mini-trade btn-sell-mini" title="Add SELL CE" onclick="${this.handler}('SELL','CE',${strike})">S</button>
+                <button class="btn-mini-trade btn-paper-mini" title="Paper BUY CE" onclick="${this.handler}('PAPER','CE',${strike})">P</button>
               </div>
               <div class="gd-stack-cell">
                 <strong data-field="ce-ltp">₹${ce.ltp.toFixed(2)}</strong>
@@ -182,9 +185,9 @@ class OptionChainManager {
                 <span class="gd-sub ${pePct.cls}" data-field="pe-pct">${pePct.text}</span>
               </div>
               <div class="gd-hover-actions">
-                <button class="btn-mini-trade btn-buy-mini" title="Add BUY PE" onclick="window.app.handleChainAction('BUY','PE',${strike})">B</button>
-                <button class="btn-mini-trade btn-sell-mini" title="Add SELL PE" onclick="window.app.handleChainAction('SELL','PE',${strike})">S</button>
-                <button class="btn-mini-trade btn-paper-mini" title="Paper BUY PE" onclick="window.app.handleChainAction('PAPER','PE',${strike})">P</button>
+                <button class="btn-mini-trade btn-buy-mini" title="Add BUY PE" onclick="${this.handler}('BUY','PE',${strike})">B</button>
+                <button class="btn-mini-trade btn-sell-mini" title="Add SELL PE" onclick="${this.handler}('SELL','PE',${strike})">S</button>
+                <button class="btn-mini-trade btn-paper-mini" title="Paper BUY PE" onclick="${this.handler}('PAPER','PE',${strike})">P</button>
               </div>
             </div>
           </td>

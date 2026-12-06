@@ -13,6 +13,7 @@ const { SmartAPI, WebSocketV2 } = require('smartapi-javascript');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const SCRIP_CACHE_FILE = path.join(DATA_DIR, 'scrip-master-filtered.json');
+const STOCK_DIR_FILE = path.join(DATA_DIR, 'stocks-directory.json');
 const CHAIN_CACHE_FILE = path.join(DATA_DIR, 'chain-cache.json');
 
 const EXCHANGES = {
@@ -62,6 +63,8 @@ class AngelOneService extends EventEmitter {
     this.loginInFlight = null;
     this.lastLoginAttemptMs = 0;
     this.loginBackoffUntil = 0;
+    this.stockDirectory = [];
+    this.stockDirMap = new Map();
 
     // Caches & in-flight deduplication
     this.scripContracts = null;
@@ -609,8 +612,7 @@ class AngelOneService extends EventEmitter {
           const filtered = res.data
             .filter(item =>
               (item.exch_seg === 'NFO' || item.exch_seg === 'BFO') &&
-              (item.instrumenttype === 'OPTIDX' || item.instrumenttype === 'OPTSTK') &&
-              SUPPORTED_SET.has(item.name)
+              (item.instrumenttype === 'OPTIDX' || item.instrumenttype === 'OPTSTK')
             )
             .map(item => ({
               token: item.token,
@@ -624,10 +626,56 @@ class AngelOneService extends EventEmitter {
             }))
             .filter(c => c.optType === 'CE' || c.optType === 'PE');
 
+          // Build full NSE Equity + F&O Stock Directory from the same Scrip Master
+          const optMetaBySym = new Map();
+          for (const c of filtered) {
+            if (c.exch_seg !== 'NFO') continue;
+            let meta = optMetaBySym.get(c.name);
+            if (!meta) {
+              meta = { lotSize: c.lotsize || 1, strikes: new Set() };
+              optMetaBySym.set(c.name, meta);
+            }
+            if (meta.strikes.size < 40 && c.strike > 0) meta.strikes.add(c.strike);
+          }
+
+          const stockDir = [];
+          const seenSyms = new Set();
+          for (const item of res.data) {
+            if (item.exch_seg !== 'NSE' || !String(item.symbol || '').endsWith('-EQ')) continue;
+            const sym = String(item.symbol).replace(/-EQ$/i, '').toUpperCase();
+            if (!sym || seenSyms.has(sym)) continue;
+            seenSyms.add(sym);
+            const optMeta = optMetaBySym.get(sym);
+            let strikeGap = 10;
+            if (optMeta && optMeta.strikes.size >= 2) {
+              const sorted = Array.from(optMeta.strikes).sort((a, b) => a - b);
+              let minDiff = Infinity;
+              for (let i = 1; i < sorted.length; i++) {
+                const d = sorted[i] - sorted[i - 1];
+                if (d > 0 && d < minDiff) minDiff = d;
+              }
+              if (Number.isFinite(minDiff)) strikeGap = minDiff;
+            }
+            const preset = DEFAULT_UNDERLYINGS.find(u => u.symbol === sym);
+            stockDir.push({
+              symbol: sym,
+              name: preset?.name || item.name || sym,
+              spotToken: String(item.token),
+              exchange: 'NSE',
+              optExchange: 'NFO',
+              lotSize: preset?.lotSize || optMeta?.lotSize || 1,
+              strikeGap: preset?.strikeGap || strikeGap,
+              hasOptions: Boolean(optMeta),
+              isIndex: false
+            });
+          }
+
           fs.writeFileSync(SCRIP_CACHE_FILE, JSON.stringify(filtered), 'utf8');
+          fs.writeFileSync(STOCK_DIR_FILE, JSON.stringify(stockDir), 'utf8');
           this.scripContracts = filtered;
           this.scripLoadedAt = Date.now();
-          console.log(`[AngelOne] Cached ${filtered.length} option contracts from Scrip Master.`);
+          this._setStockDirectory(stockDir);
+          console.log(`[AngelOne] Cached ${filtered.length} option contracts and ${stockDir.length} NSE equities from Scrip Master.`);
           return this.scripContracts;
         }
       } catch (err) {
@@ -770,12 +818,12 @@ class AngelOneService extends EventEmitter {
       await this.underlyingsInFlight.catch(() => {});
     }
 
-    const underlying = DEFAULT_UNDERLYINGS.find(u => u.symbol === upperSym) || DEFAULT_UNDERLYINGS[0];
+    const underlying = await this.resolveUnderlyingMeta(upperSym);
 
     // Prefer live WebSocketV2 spot tick or fresh spotCache (<10s) before hitting REST quote
     let spot = 0;
     let changePct = 0;
-    const wsSpot = this.liveTickMap.get(String(underlying.spotToken));
+    const wsSpot = underlying.spotToken ? this.liveTickMap.get(String(underlying.spotToken)) : null;
     const cachedSpot = this.spotCache.get(upperSym);
     if (wsSpot && (Date.now() - wsSpot.ts) < 30000) {
       spot = wsSpot.ltp;
@@ -784,7 +832,7 @@ class AngelOneService extends EventEmitter {
     } else if (cachedSpot && (Date.now() - cachedSpot.ts) < 10000 && cachedSpot.ltp > 0) {
       spot = cachedSpot.ltp;
       changePct = cachedSpot.changePct || 0;
-    } else {
+    } else if (underlying.spotToken) {
       const spotQuotes = await this.fetchQuotesBatch({ [underlying.exchange]: [underlying.spotToken] });
       const spotQ = spotQuotes[0];
       if (!spotQ || !Number(spotQ.ltp)) {
@@ -796,6 +844,8 @@ class AngelOneService extends EventEmitter {
       const prevClose = Number(spotQ.close) || spot;
       if (Number(spotQ.close) > 0) this.prevCloseMap.set(String(underlying.spotToken), Number(spotQ.close));
       changePct = prevClose > 0 ? parseFloat((((spot - prevClose) / prevClose) * 100).toFixed(2)) : 0;
+    } else {
+      return generateSimulatedOptionChain(upperSym, requestedExpiry);
     }
     this.spotCache.set(upperSym, { ts: Date.now(), ltp: spot, changePct });
 
@@ -1029,7 +1079,7 @@ class AngelOneService extends EventEmitter {
   async resolveLegTokens(symbol, expiry, legs = []) {
     const contracts = await this.ensureScripMaster();
     const upperSym = String(symbol || 'NIFTY').toUpperCase();
-    const underlying = DEFAULT_UNDERLYINGS.find(u => u.symbol === upperSym) || DEFAULT_UNDERLYINGS[0];
+    const underlying = await this.resolveUnderlyingMeta(upperSym);
     const cleanExp = String(expiry || '').replace(/-/g, '').toUpperCase();
     const symContracts = (contracts || []).filter(c => c.name === upperSym);
 
@@ -1312,6 +1362,130 @@ class AngelOneService extends EventEmitter {
 
     this.candleInFlight.set(cacheKey, p);
     return p;
+  }
+
+  _setStockDirectory(list = []) {
+    this.stockDirectory = Array.isArray(list) ? list : [];
+    this.stockDirMap = new Map();
+    for (const item of this.stockDirectory) {
+      if (item?.symbol) this.stockDirMap.set(item.symbol.toUpperCase(), item);
+    }
+  }
+
+  async _ensureStockDirectory() {
+    if (this.stockDirectory.length > 0) return this.stockDirectory;
+    try {
+      if (fs.existsSync(STOCK_DIR_FILE)) {
+        const cached = JSON.parse(fs.readFileSync(STOCK_DIR_FILE, 'utf8'));
+        if (Array.isArray(cached) && cached.length > 0) {
+          this._setStockDirectory(cached);
+          return this.stockDirectory;
+        }
+      }
+    } catch (e) { /* ignore corrupt cache */ }
+    await this.ensureScripMaster();
+    if (this.stockDirectory.length === 0) {
+      this._setStockDirectory(DEFAULT_UNDERLYINGS.filter(u => !u.isIndex).map(u => ({ ...u, hasOptions: true })));
+    }
+    return this.stockDirectory;
+  }
+
+  async resolveUnderlyingMeta(symbol) {
+    const upperSym = String(symbol || 'NIFTY').toUpperCase();
+    const preset = DEFAULT_UNDERLYINGS.find(u => u.symbol === upperSym);
+    if (preset) return { ...preset, hasOptions: true };
+    await this._ensureStockDirectory();
+    const found = this.stockDirMap.get(upperSym);
+    if (found) return found;
+    return {
+      symbol: upperSym,
+      name: upperSym,
+      spot: 1000,
+      lotSize: 1,
+      strikeGap: 10,
+      exchange: 'NSE',
+      optExchange: 'NFO',
+      spotToken: null,
+      isIndex: false,
+      hasOptions: false
+    };
+  }
+
+  async searchStocks(query = '', limit = 15) {
+    const dir = await this._ensureStockDirectory();
+    const q = String(query || '').trim().toUpperCase();
+    if (!q) {
+      return dir.filter(s => s.hasOptions).slice(0, limit);
+    }
+    const words = q.split(/\s+/).filter(Boolean);
+    const scored = [];
+    for (const s of dir) {
+      const sym = s.symbol.toUpperCase();
+      const name = String(s.name || '').toUpperCase();
+      const hay = `${sym} ${name}`;
+      if (!words.every(w => hay.includes(w))) continue;
+      let score = 0;
+      if (sym === q) score += 1000;
+      else if (sym.startsWith(q)) score += 500;
+      else if (name.startsWith(q)) score += 300;
+      else if (words.some(w => name.split(/\s+/).some(nw => nw.startsWith(w)))) score += 200;
+      else score += 100;
+      if (s.hasOptions) score += 80;
+      scored.push({ ...s, _score: score });
+    }
+    scored.sort((a, b) => b._score - a._score || a.symbol.localeCompare(b.symbol));
+    return scored.slice(0, limit).map(({ _score, ...rest }) => rest);
+  }
+
+  async getStockOverview(symbol) {
+    const meta = await this.resolveUnderlyingMeta(symbol);
+    let ltp = meta.spot || 0;
+    let open = ltp, high = ltp, low = ltp, close = ltp, volume = 0;
+    let change = 0, changePct = 0, dataSource = 'Simulated';
+
+    if (this.isAuthenticated && meta.spotToken) {
+      const ws = this.liveTickMap.get(String(meta.spotToken));
+      if (ws && (Date.now() - ws.ts) < 30000 && ws.ltp > 0) {
+        ltp = ws.ltp;
+        close = this.prevCloseMap.get(String(meta.spotToken)) || ws.close || ltp;
+        change = parseFloat((ltp - close).toFixed(2));
+        changePct = close > 0 ? parseFloat(((change / close) * 100).toFixed(2)) : (ws.changePct || 0);
+        open = ws.open || ltp;
+        high = ws.high || ltp;
+        low = ws.low || ltp;
+        volume = ws.volume || 0;
+        dataSource = 'Angel One Live WS';
+      } else {
+        const quotes = await this.fetchQuotesBatch({ [meta.exchange]: [meta.spotToken] });
+        const q = quotes[0];
+        if (q && Number(q.ltp) > 0) {
+          ltp = Number(q.ltp);
+          open = Number(q.open) || ltp;
+          high = Number(q.high) || ltp;
+          low = Number(q.low) || ltp;
+          close = Number(q.close) || ltp;
+          volume = Number(q.tradeVolume) || 0;
+          if (close > 0) this.prevCloseMap.set(String(meta.spotToken), close);
+          change = parseFloat((ltp - close).toFixed(2));
+          changePct = close > 0 ? parseFloat(((change / close) * 100).toFixed(2)) : 0;
+          dataSource = 'Angel One Live';
+          this.spotCache.set(meta.symbol, { ts: Date.now(), ltp, changePct });
+        }
+      }
+    }
+
+    return {
+      ...meta,
+      ltp: parseFloat(Number(ltp).toFixed(2)),
+      open: parseFloat(Number(open).toFixed(2)),
+      high: parseFloat(Number(high).toFixed(2)),
+      low: parseFloat(Number(low).toFixed(2)),
+      close: parseFloat(Number(close).toFixed(2)),
+      volume,
+      change,
+      changePct,
+      dataSource
+    };
   }
 }
 

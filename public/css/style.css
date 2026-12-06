@@ -3229,11 +3229,11 @@ select.styled-select,
   }
   .quick-chain-drawer {
     top: 0;
-    bottom: 0;
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
     left: 0;
     right: 0;
     width: 100vw;
-    height: 100dvh;
+    height: calc(100dvh - 56px - env(safe-area-inset-bottom, 0px));
     border-left: none;
     border-top: none;
     border-radius: 0;
@@ -3255,7 +3255,7 @@ select.styled-select,
   }
   .mobile-bottom-nav {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     position: fixed;
     left: 0;
     right: 0;
@@ -3264,7 +3264,7 @@ select.styled-select,
     padding-bottom: env(safe-area-inset-bottom, 0px);
     background: var(--bg-panel);
     border-top: 1px solid var(--border-strong);
-    z-index: 950;
+    z-index: 1200;
   }
   .mobile-nav-btn {
     border: none;
@@ -3275,10 +3275,12 @@ select.styled-select,
     align-items: center;
     justify-content: center;
     gap: 2px;
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 600;
     cursor: pointer;
-    padding: 4px 2px;
+    padding: 4px 1px;
+    min-width: 0;
+    white-space: nowrap;
   }
   .mobile-nav-btn.active {
     color: #388bfd;
@@ -3678,4 +3680,443 @@ select.styled-select,
   right: 0;
   top: 50%;
   border-top: 1px solid #475569;
+}
+
+
+/* Dedicated Stock Search & Stock Detail Terminal */
+.stock-search-box {
+  position: relative;
+  min-width: 240px;
+}
+.stock-search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.stock-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.stock-search-input {
+  padding-left: 28px !important;
+  padding-right: 26px !important;
+  width: 100%;
+  min-height: 32px;
+}
+.stock-search-clear {
+  position: absolute;
+  right: 6px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 16px;
+  cursor: pointer;
+  line-height: 1;
+}
+.stock-search-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 950;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+  max-height: 320px;
+  overflow-y: auto;
+}
+.stock-search-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+.stock-search-item:last-child { border-bottom: none; }
+.stock-search-item:hover { background: var(--color-highlight-subtle); }
+
+.stock-detail-view {
+  padding: 12px 0 24px 0;
+}
+.stock-detail-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+.stock-detail-title-row,
+.stock-detail-price-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.stock-identity {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.stock-price-block {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.stock-chain-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stock-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 12px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 0;
+}
+.stock-tab-btn {
+  white-space: nowrap;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--text-muted);
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.stock-tab-btn:hover {
+  color: var(--text-main);
+}
+.stock-tab-btn.active {
+  background: transparent;
+  color: #58a6ff;
+  border-bottom-color: #58a6ff;
+}
+@media (max-width: 768px) {
+  #sdChainTabBtn {
+    display: none;
+  }
+  .stock-tab-btn {
+    flex: 1;
+    text-align: center;
+    padding: 8px 6px;
+    font-size: 11.5px;
+  }
+}
+
+.stock-chart-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.sd-interval-btn.active {
+  background: var(--color-highlight-subtle);
+  color: #58a6ff;
+  border-color: #58a6ff;
+}
+.stock-canvas-wrap {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 8px;
+  height: 280px;
+  margin-bottom: 10px;
+}
+.stock-canvas-wrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.stock-ohlc-strip {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.stock-fund-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+.stock-fund-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.stock-fund-card span {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+.stock-fund-card strong {
+  font-size: 14px;
+  font-family: var(--font-mono);
+}
+
+.stock-tech-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.stock-tech-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.stock-chain-payoff-split {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+.stock-chain-payoff-split.has-payoff {
+  grid-template-columns: 1.15fr 0.85fr;
+  align-items: start;
+}
+.stock-chain-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  gap: 8px;
+}
+.stock-chain-table-wrap {
+  max-height: 540px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+.stock-ready-payoff {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 12px;
+  position: sticky;
+  top: 12px;
+}
+.stock-payoff-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.stock-payoff-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  font-size: 11px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 8px;
+  margin-bottom: 8px;
+}
+.stock-payoff-canvas-wrap {
+  height: 170px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 4px;
+  margin-bottom: 8px;
+}
+.stock-payoff-canvas-wrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.stock-payoff-legs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.stock-payoff-leg-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-card);
+  font-size: 11px;
+}
+
+@media (max-width: 768px) {
+  .stock-search-box {
+    width: 100%;
+    min-width: 0;
+  }
+  .stock-ohlc-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .stock-fund-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .stock-tech-grid {
+    grid-template-columns: 1fr;
+  }
+  .stock-chain-payoff-split.has-payoff {
+    grid-template-columns: 1fr;
+  }
+  .stock-payoff-kpis {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .stock-ready-payoff {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: 64px;
+    z-index: 880;
+    max-height: 62vh;
+    overflow-y: auto;
+    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45);
+  }
+  .stock-ready-payoff.expanded {
+    max-height: 82vh;
+  }
+}
+
+.sd-mob-side {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+.sd-mob-put {
+  flex-direction: row-reverse;
+}
+.sd-mob-quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.2;
+}
+.sd-mob-quote strong {
+  font-size: 12px;
+  font-family: var(--font-mono);
+}
+.sd-mob-oi {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.sd-mob-btns {
+  display: flex;
+  gap: 3px;
+}
+.sd-mob-btns .btn-mini-trade {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+.stock-tab-search-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+.stock-quick-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.stock-empty-prompt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 36px 16px;
+  text-align: center;
+  background: var(--bg-panel);
+  border: 1px dashed var(--border-subtle);
+  border-radius: 10px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.stock-empty-prompt strong {
+  color: var(--text-main);
+  font-size: 15px;
+}
+
+@media (max-width: 768px) {
+  #sdPaneChain #sdChainWorkspace {
+    display: none !important;
+  }
+  #sdOptionChainTable th,
+  #sdOptionChainTable td,
+  #optionChainTable th,
+  #optionChainTable td {
+    padding: 6px 3px !important;
+  }
+  #sdOptionChainTable .gd-strike-cell,
+  #optionChainTable .gd-strike-cell {
+    width: 62px !important;
+    min-width: 62px !important;
+    max-width: 62px !important;
+    font-size: 11px;
+  }
+  #sdOptionChainTable .gd-ltp-cell,
+  #optionChainTable .gd-ltp-cell {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+  }
+  #sdOptionChainTable .gd-ltp-cell.gd-ltp-left,
+  #optionChainTable .gd-ltp-cell.gd-ltp-left {
+    align-items: flex-start;
+  }
+  #sdOptionChainTable .gd-hover-actions,
+  #optionChainTable .gd-hover-actions {
+    gap: 3px;
+  }
+  #sdOptionChainTable .btn-mini-trade,
+  #optionChainTable .btn-mini-trade {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0 4px;
+    font-size: 10px;
+  }
+  #sdOptionChainTable .gd-stack-cell strong,
+  #optionChainTable .gd-stack-cell strong {
+    font-size: 11.5px;
+  }
+  #sdOptionChainTable .gd-sub,
+  #optionChainTable .gd-sub {
+    font-size: 9.5px;
+  }
 }
