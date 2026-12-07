@@ -230,18 +230,47 @@ app.get('/api/market-stream', requireAuth, async (req, res) => {
   AngelOneService.retainChain(chainKey);
 
   let closed = false;
+  let lastPosFingerprint = '';
+  let lastMissingFetchAt = 0;
   const sendSnapshot = async (preferWsOnly = true) => {
     if (closed) return;
     try {
       const data = await AngelOneService.getLiveOptionChain(symbol, expiry, preferWsOnly);
       if (!closed) {
         res.write(`data: ${JSON.stringify(data)}\n\n`);
+        const openPositions = paperTradeService.getPositions(req.user.id);
+        let currentPositions = openPositions;
+        if (!data.stale && openPositions.length > 0 && Array.isArray(data.chain)) {
+          const priceMap = {};
+          data.chain.forEach(row => {
+            if (row.ce) priceMap[`${data.symbol}|${row.strike}|CE`] = row.ce.ltp;
+            if (row.pe) priceMap[`${data.symbol}|${row.strike}|PE`] = row.pe.ltp;
+          });
+          let enrichedMap = priceMap;
+          const now = Date.now();
+          if (now - lastMissingFetchAt >= 3000) {
+            lastMissingFetchAt = now;
+            const spotHints = getSpotLookupMap();
+            if (data.symbol && Number(data.spotPrice) > 0) {
+              spotHints[String(data.symbol).toUpperCase()] = Number(data.spotPrice);
+            }
+            enrichedMap = await AngelOneService.fetchMissingPositionQuotes(openPositions, priceMap, spotHints);
+          }
+          paperTradeService.updatePositionsLtp(req.user.id, enrichedMap);
+          const autoExited = paperTradeService.checkAndAutoExit(req.user.id);
+          currentPositions = paperTradeService.getPositions(req.user.id);
+          const fp = `${currentPositions.map(p => `${p.id}:${p.ltp}:${p.unrealizedPnl}`).join('|')}|${autoExited.length}`;
+          if (!closed && (fp !== lastPosFingerprint || autoExited.length > 0)) {
+            lastPosFingerprint = fp;
+            res.write(`event: positions\ndata: ${JSON.stringify({ positions: currentPositions, status: paperTradeService.getStatus(req.user.id), autoExited })}\n\n`);
+          }
+        }
         const atmRow = data.chain?.find(r => r.strike === data.atmStrike);
         const atmIv = atmRow ? ((Number(atmRow.ce?.iv) + Number(atmRow.pe?.iv)) / 2 || 14.5) : 14.5;
         const triggered = alertService.checkAlerts(req.user.id, {
           symbol: data.symbol,
           spotPrice: data.spotPrice,
-          positions: paperTradeService.getPositions(req.user.id),
+          positions: currentPositions,
           pcr: data.pcr,
           atmIv,
           userEmail: req.user.email
@@ -425,13 +454,30 @@ app.post('/api/paper/config', requireAuth, (req, res) => {
   }
 });
 
-app.get('/api/paper/positions', requireAuth, (req, res) => {
-  const autoSettled = paperTradeService.autoSettleExpiredPositions(req.user.id, getSpotLookupMap());
-  res.json({
-    positions: paperTradeService.getPositions(req.user.id),
-    status: paperTradeService.getStatus(req.user.id),
-    autoSettled
-  });
+app.get('/api/paper/positions', requireAuth, async (req, res) => {
+  try {
+    if (AngelOneService.isConfigured() && !AngelOneService.isAuthenticated) {
+      await (AngelOneService.loginInFlight || AngelOneService.login());
+    }
+    const autoSettled = paperTradeService.autoSettleExpiredPositions(req.user.id, getSpotLookupMap());
+    const openPositions = paperTradeService.getPositions(req.user.id);
+    if (openPositions.length > 0) {
+      const enrichedMap = await AngelOneService.fetchMissingPositionQuotes(openPositions, {}, getSpotLookupMap());
+      paperTradeService.updatePositionsLtp(req.user.id, enrichedMap);
+      paperTradeService.checkAndAutoExit(req.user.id);
+    }
+    res.json({
+      positions: paperTradeService.getPositions(req.user.id),
+      status: paperTradeService.getStatus(req.user.id),
+      autoSettled
+    });
+  } catch (err) {
+    res.json({
+      positions: paperTradeService.getPositions(req.user.id),
+      status: paperTradeService.getStatus(req.user.id),
+      autoSettled: []
+    });
+  }
 });
 
 app.post('/api/paper/positions/ltp', requireAuth, async (req, res) => {

@@ -165,7 +165,11 @@ class OptionAnalyzerApp {
         if (!tabId) return;
         if (window.innerWidth <= 768 && tabId === 'tab-option-chain' && this.quickChainDrawer) {
           document.querySelectorAll('.mobile-nav-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'tab-option-chain'));
-          const selectedIdx = document.getElementById('underlyingSelect')?.value;
+          const selEl = document.getElementById('underlyingSelect');
+          const isTempStock = selEl?.selectedOptions?.[0]?.dataset?.tempStock === 'true';
+          const selectedIdx = isTempStock
+            ? (this.lastIndexUnderlying || Array.from(selEl?.options || []).find(o => !o.dataset.tempStock)?.value || 'NIFTY')
+            : selEl?.value;
           if (selectedIdx && this.currentUnderlying !== selectedIdx) {
             this.selectUnderlying(selectedIdx).then(() => this.quickChainDrawer.open());
           } else {
@@ -621,8 +625,61 @@ class OptionAnalyzerApp {
     }
   }
 
+  async setAnalyzerContext(symbol, opts = {}) {
+    const sym = String(symbol || this.currentUnderlying || 'NIFTY').toUpperCase();
+    const {
+      expiry = '',
+      chainData = null,
+      spotPrice = null,
+      lotSize = null,
+      strikeGap = null,
+      reloadChain = true,
+      reconnectStream = true
+    } = opts;
+
+    const select = document.getElementById('underlyingSelect');
+    if (select) {
+      select.querySelectorAll('option[data-temp-stock="true"]').forEach(o => o.remove());
+      const hasOption = Array.from(select.options).some(o => o.value === sym);
+      if (!hasOption) {
+        const opt = document.createElement('option');
+        opt.value = sym;
+        opt.textContent = `${sym} (Stock)`;
+        opt.dataset.tempStock = 'true';
+        select.appendChild(opt);
+      } else {
+        this.lastIndexUnderlying = sym;
+      }
+      select.value = sym;
+    }
+
+    this.currentUnderlying = sym;
+    this.currentExpiry = expiry || chainData?.selectedExpiry || '';
+    const expirySelect = document.getElementById('expirySelect');
+    if (expirySelect) expirySelect.innerHTML = '';
+
+    if (spotPrice !== null && spotPrice !== undefined) this.spotPrice = Number(spotPrice);
+    if (lotSize !== null && lotSize !== undefined) this.lotSize = Number(lotSize);
+    if (strikeGap !== null && strikeGap !== undefined) this.strikeGap = Number(strikeGap);
+
+    if (chainData) {
+      this.applyChainPayload(chainData);
+    } else {
+      this.updateSpotMetrics();
+    }
+
+    if (reloadChain) {
+      await this.loadOptionChain();
+    }
+    if (reconnectStream) {
+      this.connectMarketStream();
+    }
+  }
+
   selectUnderlying(symbol) {
-    this.currentUnderlying = symbol.toUpperCase();
+    const sym = symbol.toUpperCase();
+    this.lastIndexUnderlying = sym;
+    this.currentUnderlying = sym;
     const item = this.underlyings.find(u => u.symbol === this.currentUnderlying);
     if (item) {
       this.spotPrice = item.spot;
@@ -634,10 +691,13 @@ class OptionAnalyzerApp {
     const expirySelect = document.getElementById('expirySelect');
     if (expirySelect) expirySelect.innerHTML = '';
     const select = document.getElementById('underlyingSelect');
-    if (select) select.value = this.currentUnderlying;
+    if (select) {
+      select.querySelectorAll('option[data-temp-stock="true"]').forEach(o => o.remove());
+      select.value = this.currentUnderlying;
+    }
 
     this.updateSpotMetrics();
-    this.loadOptionChain().then(() => {
+    return this.loadOptionChain().then(() => {
       this.connectMarketStream();
       this.applyStrategyTemplate('bull_call_spread');
     });
@@ -689,6 +749,7 @@ class OptionAnalyzerApp {
 
   applyChainPayload(data) {
     if (!data) return;
+    if (data.symbol && String(data.symbol).toUpperCase() !== this.currentUnderlying) return;
     this.chainData = data;
     this.spotPrice = data.spotPrice;
     this.spotChangePct = data.changePct ?? this.spotChangePct ?? 0;
@@ -841,11 +902,16 @@ class OptionAnalyzerApp {
     const kpiMarginSub = document.getElementById('kpiMarginSub');
     const kpiNetType = document.getElementById('kpiNetType');
     if (!activeLegs || activeLegs.length === 0) {
+      this._lastMarginFp = null;
       if (kpiMarginSub) kpiMarginSub.textContent = 'Span + Exp';
       return;
     }
 
+    const fp = `${this.currentUnderlying}|${this.currentExpiry}|${this.lotSize}|${activeLegs.map(l => `${l.action}:${l.optionType}:${l.strike}:${l.lots}:${l.expiry || ''}`).join(',')}`;
+    if (fp === this._lastMarginFp) return;
+
     this._marginDebounce = setTimeout(async () => {
+      this._lastMarginFp = fp;
       try {
         const [mRes, cRes] = await Promise.all([
           StratXAuth.authFetch('/api/margin-estimate', {
@@ -1686,6 +1752,14 @@ class OptionAnalyzerApp {
         this.applyChainPayload(data);
       } catch (e) { /* ignore malformed frame */ }
     };
+    es.addEventListener('positions', (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (this.paperTrading?.applyServerPositions) {
+          this.paperTrading.applyServerPositions(payload);
+        }
+      } catch (e) { /* ignore */ }
+    });
     es.addEventListener('alert', (event) => {
       try {
         const triggered = JSON.parse(event.data);

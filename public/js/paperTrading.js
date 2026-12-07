@@ -281,13 +281,23 @@ class PaperTradingManager {
       return;
     }
 
-    const primarySym = this.positions[0].symbol || this.app.currentUnderlying;
-    const matchingPositions = this.positions.filter(p => p.symbol === primarySym);
+    const primarySym = (this.positions[0].symbol || this.app.currentUnderlying || 'NIFTY').toUpperCase();
+    const matchingPositions = this.positions.filter(p => String(p.symbol || '').toUpperCase() === primarySym);
+    const primaryExpiry = matchingPositions[0]?.expiry || '';
 
     if (primarySym !== this.app.currentUnderlying) {
-      this.app.currentUnderlying = primarySym;
-      const sel = document.getElementById('underlyingSelect');
-      if (sel) sel.value = primarySym;
+      if (typeof this.app.setAnalyzerContext === 'function') {
+        await this.app.setAnalyzerContext(primarySym, {
+          expiry: primaryExpiry,
+          reloadChain: true,
+          reconnectStream: true
+        });
+      } else {
+        this.app.currentUnderlying = primarySym;
+        await this.app.loadOptionChain();
+      }
+    } else if (primaryExpiry && primaryExpiry !== this.app.currentExpiry) {
+      this.app.currentExpiry = primaryExpiry;
       await this.app.loadOptionChain();
     }
 
@@ -301,6 +311,7 @@ class PaperTradingManager {
       price: Number(pos.entryPrice) || 0,
       iv: Number(pos.iv) || 14.5,
       daysToExpiry: this.computeDteFromExpiry(pos.expiry),
+      manualPrice: true,
       enabled: true
     }));
 
@@ -350,9 +361,29 @@ class PaperTradingManager {
     }
   }
 
-  // Sync live/simulated option chain LTPs into open paper positions
+  applyServerPositions(data) {
+    if (!data) return;
+    if (Array.isArray(data.autoExited) && data.autoExited.length > 0) {
+      data.autoExited.forEach(t => {
+        this.app.showToast(`[Auto-Exit] ${t.symbol} ${t.strike} ${t.optionType}: ${t.strategyName} | Net P&L: ${t.netPnl >= 0 ? '+' : ''}₹${t.netPnl.toLocaleString('en-IN')}`, t.netPnl >= 0 ? 'success' : 'info');
+      });
+    }
+    if (Array.isArray(data.positions)) {
+      this.positions = data.positions;
+      if (data.status) this.status = data.status;
+      this.renderHeaderFunds();
+      this.renderPositions();
+    }
+  }
+
+  // Sync live/simulated option chain LTPs into open paper positions (skipped when SSE stream is active)
   async syncLtpFromChain(chainData) {
     if (!chainData || !Array.isArray(chainData.chain) || this.positions.length === 0) return;
+    if (this.app?.eventSource && this.app.eventSource.readyState === 1) return;
+    const now = Date.now();
+    if (this._ltpSyncInFlight || (this._lastLtpSyncAt && now - this._lastLtpSyncAt < 3000)) return;
+    this._ltpSyncInFlight = true;
+    this._lastLtpSyncAt = now;
 
     const priceMap = {};
     chainData.chain.forEach(row => {
@@ -371,19 +402,11 @@ class PaperTradingManager {
         })
       });
       const data = await res.json();
-      if (Array.isArray(data.autoExited) && data.autoExited.length > 0) {
-        data.autoExited.forEach(t => {
-          this.app.showToast(`[Auto-Exit] ${t.symbol} ${t.strike} ${t.optionType}: ${t.strategyName} | Net P&L: ${t.netPnl >= 0 ? '+' : ''}₹${t.netPnl.toLocaleString('en-IN')}`, t.netPnl >= 0 ? 'success' : 'info');
-        });
-      }
-      if (Array.isArray(data.positions)) {
-        this.positions = data.positions;
-        if (data.status) this.status = data.status;
-        this.renderHeaderFunds();
-        this.renderPositions();
-      }
+      this.applyServerPositions(data);
     } catch (err) {
       // silent
+    } finally {
+      this._ltpSyncInFlight = false;
     }
   }
 

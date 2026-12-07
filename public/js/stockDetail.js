@@ -255,21 +255,34 @@ class StockDetailManager {
 
   _syncAppContextForStock() {
     if (!this.app || !this.currentSymbol) return;
-    if (this.app.currentUnderlying !== this.currentSymbol) {
-      this.app.legs = [];
-      this.app.currentUnderlying = this.currentSymbol;
-    }
     const ch = this.currentChain;
     const ov = this.currentOverview;
-    this.app.spotPrice = ch?.spotPrice || ov?.ltp || this.app.spotPrice;
-    this.app.lotSize = ch?.lotSize || ov?.lotSize || this.app.lotSize;
-    this.app.strikeGap = ch?.strikeGap || ov?.strikeGap || this.app.strikeGap;
-    this.app.currentExpiry = this.currentExpiry || ch?.selectedExpiry || this.app.currentExpiry;
-    if (ch) {
-      this.app.chainData = ch;
-      this.app.availableExpiries = ch.availableExpiries || this.app.availableExpiries;
+    const exp = this.currentExpiry || ch?.selectedExpiry || this.app.currentExpiry;
+    if (this.app.currentUnderlying !== this.currentSymbol) {
+      this.app.legs = [];
     }
-    this.app.updateSpotMetrics?.();
+    if (typeof this.app.setAnalyzerContext === 'function') {
+      this.app.setAnalyzerContext(this.currentSymbol, {
+        expiry: exp,
+        chainData: ch || null,
+        spotPrice: ch?.spotPrice || ov?.ltp || this.app.spotPrice,
+        lotSize: ch?.lotSize || ov?.lotSize || this.app.lotSize,
+        strikeGap: ch?.strikeGap || ov?.strikeGap || this.app.strikeGap,
+        reloadChain: !ch,
+        reconnectStream: true
+      });
+    } else {
+      this.app.currentUnderlying = this.currentSymbol;
+      this.app.spotPrice = ch?.spotPrice || ov?.ltp || this.app.spotPrice;
+      this.app.lotSize = ch?.lotSize || ov?.lotSize || this.app.lotSize;
+      this.app.strikeGap = ch?.strikeGap || ov?.strikeGap || this.app.strikeGap;
+      this.app.currentExpiry = exp;
+      if (ch) {
+        this.app.chainData = ch;
+        this.app.availableExpiries = ch.availableExpiries || this.app.availableExpiries;
+      }
+      this.app.updateSpotMetrics?.();
+    }
   }
 
   _renderOverviewQuote(d) {
@@ -565,15 +578,18 @@ class StockDetailManager {
     if (this.app) {
       if (this.app.currentUnderlying !== this.currentSymbol) {
         this.app.legs = [];
-        this.app.currentUnderlying = this.currentSymbol;
       }
-      this.app.spotPrice = spotPrice;
-      this.app.lotSize = lotSize;
-      this.app.strikeGap = this.currentChain?.strikeGap || this.currentOverview?.strikeGap || 10;
-      this.app.currentExpiry = exp;
-      this.app.chainData = this.currentChain;
-      this.app.availableExpiries = this.currentChain?.availableExpiries || this.app.availableExpiries;
-      this.app.updateSpotMetrics?.();
+      if (typeof this.app.setAnalyzerContext === 'function') {
+        await this.app.setAnalyzerContext(this.currentSymbol, {
+          expiry: exp,
+          chainData: this.currentChain || null,
+          spotPrice,
+          lotSize,
+          strikeGap: this.currentChain?.strikeGap || this.currentOverview?.strikeGap || 10,
+          reloadChain: !this.currentChain,
+          reconnectStream: true
+        });
+      }
 
       this.app.addLeg({
         action: mode === 'SELL' ? 'SELL' : 'BUY',
