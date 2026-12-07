@@ -77,6 +77,7 @@ body {
 }
 
 /* Light Theme Override */
+html.light-theme,
 body.light-theme {
   --bg-app: #f4f6f9;
   --bg-panel: #ffffff;
@@ -1747,7 +1748,7 @@ select.styled-select,
     overflow-x: hidden;
     overflow-y: auto;
     height: auto;
-    min-height: 100%;
+    min-height: 100dvh;
     width: 100%;
   }
 
@@ -3251,7 +3252,7 @@ select.styled-select,
     font-size: 12px !important;
   }
   .terminal-workspace {
-    padding-bottom: 68px;
+    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
   }
   .mobile-bottom-nav {
     display: grid;
@@ -4073,9 +4074,49 @@ select.styled-select,
   font-size: 15px;
 }
 
+.qc-expiry-select {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  text-align-last: center;
+  cursor: pointer;
+  padding: 0 2px;
+  outline: none;
+}
+
+.sd-mobile-chain-body,
+.sd-mobile-greeks-btn {
+  display: none;
+}
+
 @media (max-width: 768px) {
-  #sdPaneChain #sdChainWorkspace {
+  #sdPaneChain .chain-table-container,
+  .sd-desktop-greeks-lbl {
     display: none !important;
+  }
+  .sd-mobile-greeks-btn {
+    display: inline-flex;
+    align-items: center;
+  }
+  .sd-mobile-greeks-btn.active {
+    background: var(--color-highlight);
+    color: #fff;
+    border-color: var(--color-highlight);
+  }
+  .sd-mobile-chain-body {
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - 210px);
+    min-height: 400px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg-panel);
   }
   #sdOptionChainTable th,
   #sdOptionChainTable td,

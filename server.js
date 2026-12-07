@@ -69,7 +69,7 @@ app.use('/api/ai', aiRateLimiter);
 
 // Lightweight gzip compression for faster transfers over Cloudflare/remote tunnels (skip SSE)
 app.use((req, res, next) => {
-  if (req.path === '/api/market-stream') return next();
+  if (req.path === '/api/market-stream' || req.path.endsWith('/stream')) return next();
   const acceptEnc = req.headers['accept-encoding'] || '';
   if (!acceptEnc.includes('gzip')) return next();
 
@@ -811,6 +811,60 @@ app.get('/api/stocks/:symbol/overview', requireAuth, async (req, res) => {
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
+});
+
+app.get('/api/stocks/:symbol/stream', requireAuth, async (req, res) => {
+  let symbol = String(req.params.symbol || '').toUpperCase();
+  let spotKey = `${symbol}|SPOT`;
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+  res.write(': connected\n\n');
+
+  let closed = false;
+  let lastSentAt = 0;
+
+  try {
+    const meta = await AngelOneService.resolveUnderlyingMeta(symbol);
+    symbol = meta.symbol;
+    spotKey = `${symbol}|SPOT`;
+    AngelOneService.retainChain(spotKey);
+    if (meta.spotToken) {
+      AngelOneService.subscribeForChain(symbol, meta.exchange, meta.spotToken, meta.exchange, [], 'SPOT');
+    }
+  } catch (e) { /* fallback to requested symbol */ }
+
+  const sendQuote = async () => {
+    if (closed) return;
+    const now = Date.now();
+    if (now - lastSentAt < 400) return;
+    lastSentAt = now;
+    try {
+      const overview = await AngelOneService.getStockOverview(symbol);
+      if (!closed) {
+        res.write(`data: ${JSON.stringify(overview)}\n\n`);
+      }
+    } catch (e) { /* ignore transient */ }
+  };
+
+  await sendQuote();
+
+  const onTick = () => sendQuote();
+  AngelOneService.on('marketTick', onTick);
+
+  const heartbeat = setInterval(() => {
+    if (!closed) res.write(': ping\n\n');
+  }, 15000);
+
+  req.on('close', () => {
+    closed = true;
+    clearInterval(heartbeat);
+    AngelOneService.off('marketTick', onTick);
+    AngelOneService.releaseChain(spotKey);
+  });
 });
 
 app.get('/api/stocks/:symbol/fundamentals', requireAuth, async (req, res) => {

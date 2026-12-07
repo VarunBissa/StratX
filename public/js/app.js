@@ -105,6 +105,8 @@ class OptionAnalyzerApp {
 
   applyTheme(theme) {
     const isLight = theme === 'light';
+    document.documentElement.classList.toggle('light-theme', isLight);
+    document.documentElement.classList.toggle('dark-theme', !isLight);
     document.body.classList.toggle('light-theme', isLight);
     document.body.classList.toggle('dark-theme', !isLight);
     localStorage.setItem('stratx_theme', isLight ? 'light' : 'dark');
@@ -162,7 +164,13 @@ class OptionAnalyzerApp {
         const tabId = btn.getAttribute('data-tab');
         if (!tabId) return;
         if (window.innerWidth <= 768 && tabId === 'tab-option-chain' && this.quickChainDrawer) {
-          this.quickChainDrawer.open();
+          document.querySelectorAll('.mobile-nav-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'tab-option-chain'));
+          const selectedIdx = document.getElementById('underlyingSelect')?.value;
+          if (selectedIdx && this.currentUnderlying !== selectedIdx) {
+            this.selectUnderlying(selectedIdx).then(() => this.quickChainDrawer.open());
+          } else {
+            this.quickChainDrawer.open();
+          }
           return;
         }
         this.quickChainDrawer?.close();

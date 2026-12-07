@@ -21,6 +21,38 @@ class StockDetailManager {
           detailsChkId: 'sdChkShowChainDetails'
         })
       : null;
+    this.mobileChain = typeof QuickChainDrawer !== 'undefined'
+      ? new QuickChainDrawer(app, {
+          inline: true,
+          bodyId: 'sdMobileChainBody',
+          actionBarId: 'sdQcActionBar',
+          greeksBtnId: 'sdBtnMobileGreeks',
+          instanceRef: 'window.app.stockDetail.mobileChain',
+          getChainData: () => this.currentChain,
+          onExpiryChange: (exp) => {
+            const sel = document.getElementById('sdExpirySelect');
+            if (sel) sel.value = exp;
+            this.currentExpiry = exp;
+            if (this.chainManager) this.chainManager.renderedKey = null;
+            if (this.mobileChain) this.mobileChain.renderedKey = null;
+            this.loadStockChain().then(() => this.connectStockStream());
+          },
+          onExecute: (sel, chainData) => {
+            this._syncAppContextForStock();
+            this.app?.addLeg({
+              action: sel.action,
+              optionType: sel.optionType,
+              strike: sel.strike,
+              expiry: this.currentExpiry || chainData?.selectedExpiry || 'Current',
+              lots: sel.lots,
+              price: sel.price,
+              iv: sel.iv || 20,
+              daysToExpiry: chainData?.daysToExpiry || 7
+            });
+            this.app?.showToast?.(`${sel.action} ${sel.lots} lot ${this.currentSymbol} ${sel.strike} ${sel.optionType} @ ₹${sel.price}`, 'success');
+          }
+        })
+      : null;
     this.initEvents();
   }
 
@@ -144,7 +176,12 @@ class StockDetailManager {
     if (!sym) return;
     this.currentSymbol = sym;
     this.currentExpiry = '';
+    this.currentChain = null;
     this.renderedChainKey = null;
+    if (this.mobileChain) {
+      this.mobileChain.selected = null;
+      this.mobileChain.renderedKey = null;
+    }
 
     const emptyPrompt = document.getElementById('stockEmptyPrompt');
     const view = document.getElementById('stockDetailView');
@@ -162,10 +199,8 @@ class StockDetailManager {
 
     if (this.currentOverview?.hasOptions) {
       await this.loadStockChain();
-      this.connectStockStream();
-    } else {
-      this.closeStream();
     }
+    this.connectStockStream();
   }
 
   close() {
@@ -181,16 +216,7 @@ class StockDetailManager {
   }
 
   async switchSubTab(tabName) {
-    if (tabName === 'chain' && window.innerWidth <= 768) {
-      if (this.currentOverview?.hasOptions) {
-        if (!this.currentChain) await this.loadStockChain();
-        this._syncAppContextForStock();
-        this.app?.quickChainDrawer?.open();
-      } else {
-        this.app?.showToast?.('This stock does not have NSE F&O options', 'info');
-      }
-      return;
-    }
+    this.app?.quickChainDrawer?.close();
 
     this.currentTab = tabName;
     document.querySelectorAll('.stock-tab-btn').forEach(b => {
@@ -209,7 +235,21 @@ class StockDetailManager {
     if (tabName === 'overview') {
       setTimeout(() => this.drawCandlesChart(this._lastCandles || []), 30);
     } else if (tabName === 'chain' && this.currentOverview?.hasOptions) {
-      this._syncAppContextForStock();
+      if (!this.currentChain) await this.loadStockChain();
+      if (window.innerWidth <= 768 && this.mobileChain) {
+        this.mobileChain.render(this.currentChain);
+        setTimeout(() => {
+          const body = document.getElementById('sdMobileChainBody');
+          const target = body?.querySelector('.qc-spot-divider') || body?.querySelector('.qc-atm-cell');
+          target?.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }, 40);
+      } else {
+        setTimeout(() => {
+          const target = document.querySelector('#sdOptionChainBody .chain-spot-divider-row')
+            || document.querySelector('#sdOptionChainBody .atm-row');
+          target?.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }, 40);
+      }
     }
   }
 
@@ -232,6 +272,24 @@ class StockDetailManager {
     this.app.updateSpotMetrics?.();
   }
 
+  _renderOverviewQuote(d) {
+    if (!d) return;
+    const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+    set('sdLtp', `₹${Number(d.ltp || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+    const chgEl = document.getElementById('sdChange');
+    if (chgEl) {
+      const chg = Number(d.change || 0);
+      const pct = Number(d.changePct || 0);
+      chgEl.textContent = `${chg >= 0 ? '+' : ''}${chg.toFixed(2)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
+      chgEl.className = chg >= 0 ? 'text-success' : 'text-danger';
+    }
+    set('sdOpen', `₹${Number(d.open || 0).toFixed(2)}`);
+    set('sdHigh', `₹${Number(d.high || 0).toFixed(2)}`);
+    set('sdLow', `₹${Number(d.low || 0).toFixed(2)}`);
+    set('sdClose', `₹${Number(d.close || 0).toFixed(2)}`);
+    set('sdVolume', Number(d.volume || 0).toLocaleString('en-IN'));
+  }
+
   async loadOverview() {
     try {
       const res = await StratXAuth.authFetch(`/api/stocks/${encodeURIComponent(this.currentSymbol)}/overview`);
@@ -242,14 +300,6 @@ class StockDetailManager {
       const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
       set('sdSymbol', d.symbol);
       set('sdName', d.name || d.symbol);
-      set('sdLtp', `₹${Number(d.ltp || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-      const chgEl = document.getElementById('sdChange');
-      if (chgEl) {
-        const chg = Number(d.change || 0);
-        const pct = Number(d.changePct || 0);
-        chgEl.textContent = `${chg >= 0 ? '+' : ''}${chg.toFixed(2)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
-        chgEl.className = chg >= 0 ? 'text-success' : 'text-danger';
-      }
       const lotBadge = document.getElementById('sdLotBadge');
       if (lotBadge) {
         lotBadge.style.display = d.hasOptions ? 'inline-block' : 'none';
@@ -262,11 +312,7 @@ class StockDetailManager {
       if (noOpt) noOpt.style.display = d.hasOptions ? 'none' : 'block';
       if (ws) ws.style.display = d.hasOptions ? 'grid' : 'none';
 
-      set('sdOpen', `₹${Number(d.open || 0).toFixed(2)}`);
-      set('sdHigh', `₹${Number(d.high || 0).toFixed(2)}`);
-      set('sdLow', `₹${Number(d.low || 0).toFixed(2)}`);
-      set('sdClose', `₹${Number(d.close || 0).toFixed(2)}`);
-      set('sdVolume', Number(d.volume || 0).toLocaleString('en-IN'));
+      this._renderOverviewQuote(d);
     } catch (e) { /* ignore */ }
   }
 
@@ -422,16 +468,24 @@ class StockDetailManager {
 
   connectStockStream() {
     this.closeStream();
-    if (!this.app?.isMarketOpen?.() || !this.currentSymbol || !this.currentOverview?.hasOptions) return;
+    if (!this.app?.isMarketOpen?.() || !this.currentSymbol) return;
     const token = StratXAuth.getToken();
     if (!token) return;
-    const url = `/api/market-stream?symbol=${encodeURIComponent(this.currentSymbol)}&expiry=${encodeURIComponent(this.currentExpiry || '')}&token=${encodeURIComponent(token)}`;
+    const hasOptions = Boolean(this.currentOverview?.hasOptions);
+    const url = hasOptions
+      ? `/api/market-stream?symbol=${encodeURIComponent(this.currentSymbol)}&expiry=${encodeURIComponent(this.currentExpiry || '')}&token=${encodeURIComponent(token)}`
+      : `/api/stocks/${encodeURIComponent(this.currentSymbol)}/stream?token=${encodeURIComponent(token)}`;
     const es = new EventSource(url);
     this.eventSource = es;
     es.onmessage = (evt) => {
       try {
         const data = JSON.parse(evt.data);
-        this.applyStockChain(data);
+        if (hasOptions) {
+          this.applyStockChain(data);
+        } else if (data?.symbol === this.currentSymbol) {
+          this.currentOverview = { ...(this.currentOverview || {}), ...data };
+          this._renderOverviewQuote(data);
+        }
       } catch (e) { /* ignore */ }
     };
     es.onerror = () => {
@@ -475,9 +529,8 @@ class StockDetailManager {
     if (this.chainManager) {
       this.chainManager.render(data, showGreeks);
     }
-    if (this.app?.quickChainDrawer?.isOpen && this.app.currentUnderlying === this.currentSymbol) {
-      this.app.chainData = data;
-      this.app.quickChainDrawer.render(data);
+    if (window.innerWidth <= 768 && this.mobileChain) {
+      this.mobileChain.render(data);
     }
   }
 

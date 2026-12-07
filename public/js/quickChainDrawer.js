@@ -7,12 +7,25 @@
  */
 
 class QuickChainDrawer {
-  constructor(app) {
+  constructor(app, opts = {}) {
     this.app = app;
-    this.drawer = document.getElementById('quickChainDrawer');
-    this.backdrop = document.getElementById('quickChainBackdrop');
-    this.body = document.getElementById('quickChainDrawerBody');
-    this.isOpen = false;
+    this.inline = Boolean(opts.inline);
+    this.drawer = this.inline ? null : document.getElementById('quickChainDrawer');
+    this.backdrop = this.inline ? null : document.getElementById('quickChainBackdrop');
+    this.body = document.getElementById(opts.bodyId || 'quickChainDrawerBody');
+    this.actionBarId = opts.actionBarId || 'qcActionBar';
+    this.greeksBtnId = opts.greeksBtnId || 'btnToggleQuickGreeks';
+    this.instanceRef = opts.instanceRef || 'window.app.quickChainDrawer';
+    this.getChainData = opts.getChainData || (() => this.app.chainData);
+    this.onExecute = opts.onExecute || null;
+    this.onExpiryChange = opts.onExpiryChange || ((exp) => {
+      const sel = document.getElementById('expirySelect');
+      if (sel) sel.value = exp;
+      this.app.currentExpiry = exp;
+      this.renderedKey = null;
+      this.app.loadOptionChain().then(() => this.app.connectMarketStream());
+    });
+    this.isOpen = this.inline;
     this.showGreeks = false;
     this.selected = null; // { strike, optionType, price, iv, lots, action }
     this.renderedKey = null;
@@ -20,21 +33,23 @@ class QuickChainDrawer {
   }
 
   initEvents() {
-    document.getElementById('btnOpenQuickChain')?.addEventListener('click', () => this.open());
-    const fab = document.getElementById('mobileChainFab');
-    if (fab) {
-      this._initDraggableFab(fab);
+    if (!this.inline) {
+      document.getElementById('btnOpenQuickChain')?.addEventListener('click', () => this.open());
+      const fab = document.getElementById('mobileChainFab');
+      if (fab) {
+        this._initDraggableFab(fab);
+      }
+      document.getElementById('btnCloseQuickChain')?.addEventListener('click', () => this.close());
+      this.backdrop?.addEventListener('click', () => this.close());
     }
-    document.getElementById('btnCloseQuickChain')?.addEventListener('click', () => this.close());
-    this.backdrop?.addEventListener('click', () => this.close());
 
-    const btnGreeks = document.getElementById('btnToggleQuickGreeks');
+    const btnGreeks = document.getElementById(this.greeksBtnId);
     if (btnGreeks) {
       btnGreeks.addEventListener('click', () => {
         this.showGreeks = !this.showGreeks;
         btnGreeks.classList.toggle('active', this.showGreeks);
         this.renderedKey = null;
-        this.render(this.app.chainData);
+        this.render(this.getChainData());
       });
     }
   }
@@ -154,6 +169,12 @@ class QuickChainDrawer {
     this.isOpen = false;
     this.drawer?.classList.remove('open');
     this.backdrop?.classList.remove('active');
+    if (!this.inline) {
+      const activeTabId = document.querySelector('.tab-content.active')?.id;
+      if (activeTabId) {
+        document.querySelectorAll('.mobile-nav-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === activeTabId));
+      }
+    }
   }
 
   selectOption(strike, optionType) {
@@ -164,7 +185,7 @@ class QuickChainDrawer {
       return;
     }
 
-    const row = this.app.chainData?.chain?.find(r => r.strike === strike);
+    const row = this.getChainData()?.chain?.find(r => r.strike === strike);
     if (!row) return;
     const side = optionType === 'CE' ? row.ce : row.pe;
     this.selected = {
@@ -195,43 +216,48 @@ class QuickChainDrawer {
 
   executeSelected() {
     if (!this.selected) return;
-    const row = this.app.chainData?.chain?.find(r => r.strike === this.selected.strike);
+    const chainData = this.getChainData();
+    const row = chainData?.chain?.find(r => r.strike === this.selected.strike);
     const liveSide = row ? (this.selected.optionType === 'CE' ? row.ce : row.pe) : null;
     const price = liveSide ? liveSide.ltp : this.selected.price;
     const iv = liveSide ? liveSide.iv : this.selected.iv;
     const lots = this.selected.lots || 1;
-    for (let i = 0; i < 1; i++) {
+    if (this.onExecute) {
+      this.onExecute({ ...this.selected, price, iv, lots }, chainData);
+    } else {
       this.app.addLeg({
         action: this.selected.action,
         optionType: this.selected.optionType,
         strike: this.selected.strike,
-        expiry: this.app.currentExpiry || this.app.chainData?.selectedExpiry,
+        expiry: this.app.currentExpiry || chainData?.selectedExpiry,
         lots,
         price,
         iv: iv || 14.5,
-        daysToExpiry: this.app.chainData?.daysToExpiry || 7
+        daysToExpiry: chainData?.daysToExpiry || 7
       });
+      this.app.showToast(`${this.selected.action} ${lots} lot ${this.app.currentUnderlying} ${this.selected.strike} ${this.selected.optionType} @ ₹${price}`, 'success');
     }
-    this.app.showToast(`${this.selected.action} ${lots} lot ${this.app.currentUnderlying} ${this.selected.strike} ${this.selected.optionType} @ ₹${price}`, 'success');
     this.renderedKey = null;
-    this.render(this.app.chainData);
+    this.render(this.getChainData());
   }
 
   renderActionBar() {
-    const bar = document.getElementById('qcActionBar');
+    const bar = document.getElementById(this.actionBarId);
     if (!bar) return;
     if (!this.selected) {
       bar.style.display = 'none';
       return;
     }
 
-    const lotSize = this.app.lotSize || this.app.chainData?.lotSize || 75;
+    const chainData = this.getChainData();
+    const lotSize = chainData?.lotSize || this.app.lotSize || 75;
+    const spotPrice = chainData?.spotPrice || this.app.spotPrice || 25000;
     const qty = (this.selected.lots || 1) * lotSize;
     const isBuy = this.selected.action === 'BUY';
     const balance = this.app.paperTrading?.status?.availableFund ?? 1000000;
     const approxReq = isBuy
       ? Math.round(this.selected.price * qty)
-      : Math.round((this.app.spotPrice || 25000) * qty * 0.12);
+      : Math.round(spotPrice * qty * 0.12);
 
     bar.style.display = 'flex';
     bar.innerHTML = `
@@ -241,8 +267,8 @@ class QuickChainDrawer {
           <span class="qc-card-ltp">₹${this.selected.price.toFixed(2)}</span>
         </div>
         <div class="qc-side-toggle">
-          <button type="button" class="qc-side-btn ${isBuy ? 'active-buy' : ''}" onclick="window.app.quickChainDrawer.setAction('BUY')">Buy</button>
-          <button type="button" class="qc-side-btn ${!isBuy ? 'active-sell' : ''}" onclick="window.app.quickChainDrawer.setAction('SELL')">Sell</button>
+          <button type="button" class="qc-side-btn ${isBuy ? 'active-buy' : ''}" onclick="${this.instanceRef}.setAction('BUY')">Buy</button>
+          <button type="button" class="qc-side-btn ${!isBuy ? 'active-sell' : ''}" onclick="${this.instanceRef}.setAction('SELL')">Sell</button>
         </div>
       </div>
       <div class="qc-card-meta">
@@ -251,11 +277,11 @@ class QuickChainDrawer {
       </div>
       <div class="qc-card-actions">
         <div class="qc-qty-stepper">
-          <button type="button" onclick="window.app.quickChainDrawer.stepLots(-1)">−</button>
+          <button type="button" onclick="${this.instanceRef}.stepLots(-1)">−</button>
           <span>${qty} (${this.selected.lots}L)</span>
-          <button type="button" onclick="window.app.quickChainDrawer.stepLots(1)">+</button>
+          <button type="button" onclick="${this.instanceRef}.stepLots(1)">+</button>
         </div>
-        <button type="button" class="qc-submit-btn ${isBuy ? 'buy' : 'sell'}" onclick="window.app.quickChainDrawer.executeSelected()">
+        <button type="button" class="qc-submit-btn ${isBuy ? 'buy' : 'sell'}" onclick="${this.instanceRef}.executeSelected()">
           ${isBuy ? 'Buy' : 'Sell'}
         </button>
       </div>
@@ -263,11 +289,13 @@ class QuickChainDrawer {
   }
 
   render(chainData) {
-    if (!this.isOpen || !this.body) return;
-    const titleEl = document.querySelector('#quickChainDrawer .qc-drawer-title');
-    const subEl = document.getElementById('quickChainSub');
-    if (titleEl && chainData) titleEl.textContent = chainData.underlyingName || chainData.symbol;
-    if (subEl && chainData) subEl.textContent = `${chainData.selectedExpiry || ''} • Spot ₹${(chainData.spotPrice || 0).toLocaleString('en-IN')}`;
+    if ((!this.isOpen && !this.inline) || !this.body) return;
+    if (!this.inline) {
+      const titleEl = document.querySelector('#quickChainDrawer .qc-drawer-title');
+      const subEl = document.getElementById('quickChainSub');
+      if (titleEl && chainData) titleEl.textContent = chainData.underlyingName || chainData.symbol;
+      if (subEl && chainData) subEl.textContent = `${chainData.selectedExpiry || ''} • Spot ₹${(chainData.spotPrice || 0).toLocaleString('en-IN')}`;
+    }
 
     if (!chainData || !Array.isArray(chainData.chain) || chainData.chain.length === 0) {
       this.body.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-muted);">Loading option chain...</div>';
@@ -315,7 +343,7 @@ class QuickChainDrawer {
         }
         if (this.selected && this.selected.strike === r.strike) {
           this.selected.price = this.selected.optionType === 'CE' ? r.ce.ltp : r.pe.ltp;
-          const barLtp = document.querySelector('#qcActionBar .qc-card-ltp');
+          const barLtp = document.querySelector(`#${this.actionBarId} .qc-card-ltp`);
           if (barLtp) barLtp.textContent = `₹${this.selected.price.toFixed(2)}`;
         }
       });
@@ -369,7 +397,7 @@ class QuickChainDrawer {
             <span class="qc-gval">${r.ce.theta}</span>
             <span class="qc-gval">${r.ce.delta}</span>
           ` : ''}
-          <div class="qc-price-cell qc-ce-price ${isSelCe ? 'selected' : ''}" data-strike="${r.strike}" data-type="CE" onclick="window.app.quickChainDrawer.selectOption(${r.strike},'CE')">
+          <div class="qc-price-cell qc-ce-price ${isSelCe ? 'selected' : ''}" data-strike="${r.strike}" data-type="CE" onclick="${this.instanceRef}.selectOption(${r.strike},'CE')">
             <div class="qc-price-stack">
               <span class="qc-ltp">₹${r.ce.ltp.toFixed(2)}</span>
               <span class="qc-pct ${cePct.cls}">${cePct.text}</span>
@@ -380,7 +408,7 @@ class QuickChainDrawer {
 
       peRows += `
         <div class="qc-col-row qc-pe-grid ${gOn ? 'with-greeks' : ''} ${isItmPe ? 'qc-itm-bg' : ''}">
-          <div class="qc-price-cell qc-pe-price ${isSelPe ? 'selected' : ''}" data-strike="${r.strike}" data-type="PE" onclick="window.app.quickChainDrawer.selectOption(${r.strike},'PE')">
+          <div class="qc-price-cell qc-pe-price ${isSelPe ? 'selected' : ''}" data-strike="${r.strike}" data-type="PE" onclick="${this.instanceRef}.selectOption(${r.strike},'PE')">
             <div class="qc-price-stack" style="align-items:flex-end;">
               <span class="qc-ltp">₹${r.pe.ltp.toFixed(2)}</span>
               <span class="qc-pct ${pePct.cls}">${pePct.text}</span>
@@ -408,26 +436,31 @@ class QuickChainDrawer {
       `;
     });
 
+    const expiries = Array.isArray(chainData.availableExpiries) ? chainData.availableExpiries.slice(0, 5) : [];
+    const expiryHeaderHtml = expiries.length > 0
+      ? `<select class="qc-expiry-select" aria-label="Select expiry">${expiries.map(e => `<option value="${e.formatted}" ${e.formatted === chainData.selectedExpiry ? 'selected' : ''}>${e.formatted.slice(0, 6)}</option>`).join('')}</select>`
+      : (chainData.selectedExpiry?.slice(0, 6) || 'STRIKE');
+
     this.body.innerHTML = `
       <div class="qc-fixed-header-row">
-        <div class="qc-head-scroll" id="qcHeadCe">${ceHead}</div>
-        <div class="qc-col-strike"><div class="qc-col-head">${chainData.selectedExpiry?.slice(0, 6) || 'STRIKE'}</div></div>
-        <div class="qc-head-scroll" id="qcHeadPe">${peHead}</div>
+        <div class="qc-head-scroll qc-head-ce">${ceHead}</div>
+        <div class="qc-col-strike"><div class="qc-col-head">${expiryHeaderHtml}</div></div>
+        <div class="qc-head-scroll qc-head-pe">${peHead}</div>
       </div>
       <div class="qc-vertical-scroll">
         <div class="qc-groww-wrap">
-          <div class="qc-col-scroll qc-col-ce" id="qcBodyCe">${ceRows}</div>
+          <div class="qc-col-scroll qc-col-ce qc-body-ce">${ceRows}</div>
           <div class="qc-col-strike">${strikeRows}</div>
-          <div class="qc-col-scroll qc-col-pe" id="qcBodyPe">${peRows}</div>
+          <div class="qc-col-scroll qc-col-pe qc-body-pe">${peRows}</div>
         </div>
       </div>
-      <div class="qc-action-bar" id="qcActionBar" style="display:none;"></div>
+      <div class="qc-action-bar" id="${this.actionBarId}" style="display:none;"></div>
     `;
 
-    const hCe = document.getElementById('qcHeadCe');
-    const bCe = document.getElementById('qcBodyCe');
-    const hPe = document.getElementById('qcHeadPe');
-    const bPe = document.getElementById('qcBodyPe');
+    const hCe = this.body.querySelector('.qc-head-ce');
+    const bCe = this.body.querySelector('.qc-body-ce');
+    const hPe = this.body.querySelector('.qc-head-pe');
+    const bPe = this.body.querySelector('.qc-body-pe');
     const vScroll = this.body.querySelector('.qc-vertical-scroll');
 
     if (vScroll && prevScrollTop !== null) {
@@ -444,6 +477,12 @@ class QuickChainDrawer {
       bPe.addEventListener('scroll', () => { hPe.scrollLeft = bPe.scrollLeft; }, { passive: true });
       bPe.scrollLeft = 0;
       hPe.scrollLeft = 0;
+    }
+    const expSel = this.body.querySelector('.qc-expiry-select');
+    if (expSel) {
+      expSel.addEventListener('change', (e) => {
+        this.onExpiryChange?.(e.target.value);
+      });
     }
     this.renderActionBar();
   }
