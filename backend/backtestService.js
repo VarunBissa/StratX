@@ -1,4 +1,5 @@
 const { DEFAULT_UNDERLYINGS, AngelOneService } = require('./angelOneService');
+const paperTradeService = require('./paperTradeService');
 
 // Black-Scholes helpers for historical option pricing during backtest
 function normCdf(x) {
@@ -165,6 +166,8 @@ class BacktestService {
         return {
           date: c.date,
           close: c.close,
+          high: Number(c.high) || c.close,
+          low: Number(c.low) || c.close,
           iv: parseFloat(estIv.toFixed(1))
         };
       });
@@ -175,7 +178,12 @@ class BacktestService {
 
   async runBacktest(params = {}) {
     const { symbol = 'NIFTY', strategy = 'iron_condor', dateFrom, dateTo, entryRule = 'weekly', exitRule = 'expiry', lots = 1 } = params;
-    const underlying = DEFAULT_UNDERLYINGS.find(u => u.symbol === symbol.toUpperCase()) || DEFAULT_UNDERLYINGS[0];
+    const upperSym = String(symbol || 'NIFTY').toUpperCase();
+    let underlying = DEFAULT_UNDERLYINGS.find(u => u.symbol === upperSym);
+    if (!underlying && typeof AngelOneService.resolveUnderlyingMeta === 'function') {
+      underlying = await AngelOneService.resolveUnderlyingMeta(upperSym).catch(() => null);
+    }
+    if (!underlying) underlying = DEFAULT_UNDERLYINGS[0];
     const lotSize = underlying.lotSize;
     const strikeGap = underlying.strikeGap;
     const qty = Math.max(1, parseInt(lots) || 1) * lotSize;
@@ -194,6 +202,20 @@ class BacktestService {
     let maxDrawdown = 0;
     const r = 0.07;
 
+    const evalLegsAt = (legs, spotVal, remT, ivPct, isFinal) => {
+      let mtm = 0;
+      const exitPrices = [];
+      for (const leg of legs) {
+        const mult = leg.action === 'BUY' ? 1 : -1;
+        const val = isFinal
+          ? (leg.optionType === 'CE' ? Math.max(0, spotVal - leg.strike) : Math.max(0, leg.strike - spotVal))
+          : bsPrice(spotVal, leg.strike, remT, r, ivPct / 100, leg.optionType);
+        exitPrices.push(val);
+        mtm += (val - leg.entryPrice) * mult * qty;
+      }
+      return { mtm, exitPrices };
+    };
+
     for (let i = 0; i + stepDays < series.length; i += stepDays) {
       const entryBar = series[i];
       const exitIdx = Math.min(series.length - 1, i + stepDays);
@@ -201,37 +223,67 @@ class BacktestService {
 
       const legs = this.buildStrategyLegs(strategy, entryBar.close, strikeGap, entryBar.iv, holdingDays);
 
-      // Estimate capital/risk base for SL/Target checks
-      const notionalRisk = underlying.spot * qty * 0.05;
-      let tradePnl = 0;
+      // Compute actual strategy debit/credit & defined risk base for SL/Target triggers
+      const netEntryCost = legs.reduce((s, l) => s + (l.action === 'BUY' ? 1 : -1) * l.entryPrice * qty, 0);
+      const isNetDebit = netEntryCost > 0;
+      const creditReceived = Math.max(100, Math.abs(netEntryCost));
+      let spreadWidthMaxRisk = 0;
+      if (!isNetDebit) {
+        const ceSell = legs.find(l => l.action === 'SELL' && l.optionType === 'CE');
+        const ceBuy = legs.find(l => l.action === 'BUY' && l.optionType === 'CE');
+        const peSell = legs.find(l => l.action === 'SELL' && l.optionType === 'PE');
+        const peBuy = legs.find(l => l.action === 'BUY' && l.optionType === 'PE');
+        const ceWidth = (ceSell && ceBuy) ? Math.abs(ceBuy.strike - ceSell.strike) * qty : 0;
+        const peWidth = (peSell && peBuy) ? Math.abs(peSell.strike - peBuy.strike) * qty : 0;
+        const maxWing = Math.max(ceWidth, peWidth);
+        spreadWidthMaxRisk = maxWing > creditReceived ? (maxWing - creditReceived) : creditReceived * 2;
+      }
+      const slLimit = isNetDebit ? -netEntryCost * 0.30 : -Math.max(creditReceived * 0.50, spreadWidthMaxRisk * 0.30);
+      const targetLimit = isNetDebit ? netEntryCost * 0.50 : creditReceived * 0.50;
+
+      let grossPnl = 0;
+      let exitPrices = legs.map(l => l.entryPrice);
       let exitBar = series[exitIdx];
       let exitReason = 'Expiry';
 
-      // Check day-by-day for SL / Target if configured
+      // Check day-by-day (including OHLC high/low if available) for SL / Target
       for (let d = 1; d <= holdingDays; d++) {
         const bar = series[i + d];
         const remT = Math.max(0, holdingDays - d) / 365;
-        let mtm = 0;
-        legs.forEach(leg => {
-          const mult = leg.action === 'BUY' ? 1 : -1;
-          const val = d === holdingDays
-            ? (leg.optionType === 'CE' ? Math.max(0, bar.close - leg.strike) : Math.max(0, leg.strike - bar.close))
-            : bsPrice(bar.close, leg.strike, remT, r, bar.iv / 100, leg.optionType);
-          mtm += (val - leg.entryPrice) * mult * qty;
-        });
+        const isFinal = d === holdingDays;
+        const closeEval = evalLegsAt(legs, bar.close, remT, bar.iv, isFinal);
+        let dayMtm = closeEval.mtm;
+        exitPrices = closeEval.exitPrices;
 
-        tradePnl = Math.round(mtm);
-        if (exitRule === 'sl_30' && tradePnl <= -notionalRisk * 0.30) {
-          exitBar = bar;
-          exitReason = 'Stop Loss';
-          break;
+        if (exitRule === 'sl_30' || exitRule === 'target_50') {
+          const highEval = bar.high && bar.high !== bar.close ? evalLegsAt(legs, bar.high, remT, bar.iv, isFinal) : closeEval;
+          const lowEval = bar.low && bar.low !== bar.close ? evalLegsAt(legs, bar.low, remT, bar.iv, isFinal) : closeEval;
+          const worstMtm = Math.min(closeEval.mtm, highEval.mtm, lowEval.mtm);
+          const bestMtm = Math.max(closeEval.mtm, highEval.mtm, lowEval.mtm);
+
+          if (exitRule === 'sl_30' && worstMtm <= slLimit) {
+            dayMtm = Math.max(worstMtm, Math.min(closeEval.mtm, slLimit));
+            grossPnl = Math.round(dayMtm);
+            exitBar = bar;
+            exitReason = 'Stop Loss';
+            break;
+          }
+          if (exitRule === 'target_50' && bestMtm >= targetLimit) {
+            dayMtm = Math.min(bestMtm, Math.max(closeEval.mtm, targetLimit));
+            grossPnl = Math.round(dayMtm);
+            exitBar = bar;
+            exitReason = 'Target Hit';
+            break;
+          }
         }
-        if (exitRule === 'target_50' && tradePnl >= notionalRisk * 0.50) {
-          exitBar = bar;
-          exitReason = 'Target Hit';
-          break;
-        }
+        grossPnl = Math.round(dayMtm);
       }
+
+      const tradeCharges = legs.reduce((s, l, idx) => {
+        const ch = paperTradeService.estimateCharges(l.action, l.optionType, qty, l.entryPrice, exitPrices[idx]);
+        return s + (ch.totalCharges || 0);
+      }, 0);
+      const tradePnl = Math.round(grossPnl - tradeCharges);
 
       cumulativePnl += tradePnl;
       if (cumulativePnl > peakPnl) peakPnl = cumulativePnl;
@@ -244,6 +296,8 @@ class BacktestService {
         exitDate: exitBar.date,
         entrySpot: entryBar.close,
         exitSpot: exitBar.close,
+        grossPnl,
+        charges: tradeCharges,
         pnl: tradePnl,
         cumulativePnl,
         exitReason,

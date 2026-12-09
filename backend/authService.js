@@ -108,7 +108,7 @@ class AuthService {
   }
 
   listUsers() {
-    const users = this.readUsers();
+    const users = this.readJson(USERS_FILE, []);
     return users.map(u => this.sanitizeUser(u));
   }
 

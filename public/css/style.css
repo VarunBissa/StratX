@@ -4161,3 +4161,25 @@ select.styled-select,
     font-size: 9.5px;
   }
 }
+
+/* Pre-Execution Consequence & Impact Preview Modal */
+.conseq-section { margin-bottom: 14px; }
+.conseq-section-title { font-size: 12px; font-weight: 700; color: var(--text-secondary); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.4px; }
+.conseq-legs-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+.conseq-leg-pill { padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; border: 1px solid var(--border-color); }
+.conseq-leg-pill.buy { background: rgba(16, 185, 129, 0.12); color: #10b981; border-color: rgba(16, 185, 129, 0.35); }
+.conseq-leg-pill.sell { background: rgba(239, 68, 68, 0.12); color: #ef4444; border-color: rgba(239, 68, 68, 0.35); }
+.conseq-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.conseq-card { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 12px; }
+.conseq-card-hdr { font-size: 12px; font-weight: 700; margin-bottom: 8px; color: var(--text-primary); }
+.conseq-row { display: flex; justify-content: space-between; font-size: 12px; padding: 3px 0; border-bottom: 1px dashed rgba(148, 163, 184, 0.15); }
+.conseq-row:last-child { border-bottom: none; }
+.conseq-stress-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; }
+.conseq-stress-cell { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 8px; text-align: center; }
+.conseq-stress-lbl { font-size: 10px; color: var(--text-secondary); margin-bottom: 2px; }
+.conseq-stress-val { font-size: 12px; font-weight: 700; }
+.conseq-warnings { display: flex; flex-direction: column; gap: 6px; }
+.conseq-warn { padding: 8px 10px; border-radius: 6px; font-size: 12px; border-left: 3px solid; }
+.conseq-warn-high { background: rgba(239, 68, 68, 0.12); border-color: #ef4444; color: #fca5a5; }
+.conseq-warn-medium { background: rgba(245, 158, 11, 0.12); border-color: #f59e0b; color: #fcd34d; }
+.conseq-warn-info { background: rgba(59, 130, 246, 0.12); border-color: #3b82f6; color: #93c5fd; }

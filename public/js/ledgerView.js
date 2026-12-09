@@ -126,7 +126,11 @@ class LedgerViewManager {
 
   async loadAdminUsers() {
     const res = await StratXAuth.authFetch('/api/admin/users');
-    if (!res.ok) return;
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      this.app.showToast(errData.error || 'Failed to load user accounts', 'error');
+      return;
+    }
     const data = await res.json();
     this.adminUsers = Array.isArray(data.users) ? data.users : [];
     const sel = document.getElementById('adminLedgerUserSelect');

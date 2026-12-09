@@ -547,6 +547,202 @@ class StrategyOptimizer {
       breakevenBreached
     };
   }
+
+  diagnosePortfolioRisk({ positions = [], chainsBySymbol = {}, status = {}, thresholds = {} } = {}) {
+    if (!Array.isArray(positions) || positions.length === 0) {
+      return {
+        healthScore: 100,
+        status: 'HEALTHY',
+        issues: [],
+        repairBundle: null,
+        portfolioGreeks: { netDelta: 0, netGamma: 0, netTheta: 0, netVega: 0 },
+        summary: 'No open paper positions found. Portfolio risk is zero.'
+      };
+    }
+
+    const deltaRatio = Number(thresholds.deltaThresholdRatio) > 0 ? Number(thresholds.deltaThresholdRatio) : 0.35;
+    const gammaDteLimit = Number(thresholds.gammaDteThreshold) >= 0 ? Number(thresholds.gammaDteThreshold) : 2;
+    const recSl = Number(thresholds.defaultSlPercent) > 0 ? Number(thresholds.defaultSlPercent) : 30;
+    const recTarget = Number(thresholds.defaultTargetPercent) > 0 ? Number(thresholds.defaultTargetPercent) : 50;
+    const maxUtilPct = Number(thresholds.maxMarginUtilPct) > 0 ? Number(thresholds.maxMarginUtilPct) : 60;
+
+    const issues = [];
+    const repairLegs = [];
+    const positionsMissingRisk = [];
+    let totalDelta = 0;
+    let totalGamma = 0;
+    let totalTheta = 0;
+    let totalVega = 0;
+    let score = 100;
+
+    const bySymbol = new Map();
+    for (const p of positions) {
+      const sym = String(p.symbol || 'NIFTY').toUpperCase();
+      if (!bySymbol.has(sym)) bySymbol.set(sym, []);
+      bySymbol.get(sym).push(p);
+    }
+
+    let primarySymbol = 'NIFTY';
+    let primaryChain = null;
+
+    for (const [sym, symPos] of bySymbol.entries()) {
+      const ch = chainsBySymbol[sym] || null;
+      if (!primaryChain && ch) {
+        primarySymbol = sym;
+        primaryChain = ch;
+      }
+      const spot = Number(ch?.spotPrice) || Number(symPos[0]?.spotPrice) || 24350;
+      const lotSize = Number(ch?.lotSize) || Number(symPos[0]?.lotSize) || 75;
+      const strikeGap = Number(ch?.strikeGap) || 50;
+      const defaultDte = Number(ch?.daysToExpiry) || 7;
+
+      const evalLegs = symPos.map(p => ({
+        action: p.action,
+        optionType: p.optionType,
+        strike: Number(p.strike),
+        lots: Number(p.lots) || 1,
+        price: Number(p.ltp ?? p.entryPrice) || 0,
+        iv: Number(p.iv) || 14.5,
+        daysToExpiry: Number(p.daysToExpiry) || defaultDte
+      }));
+
+      const ev = GreeksEngine.evaluateStrategy(evalLegs, spot, lotSize, 0, 0);
+      totalDelta += Number(ev.netDelta) || 0;
+      totalGamma += Number(ev.netGamma) || 0;
+      totalTheta += Number(ev.netTheta) || 0;
+      totalVega += Number(ev.netVega) || 0;
+
+      // 1. Unhedged directional exposure check
+      const deltaLimit = Math.round(lotSize * deltaRatio);
+      if (Math.abs(ev.netDelta) > deltaLimit) {
+        score -= 22;
+        const dir = ev.netDelta > 0 ? 'Bullish (Long Delta)' : 'Bearish (Short Delta)';
+        issues.push({
+          severity: 'HIGH',
+          type: 'DIRECTIONAL_EXPOSURE',
+          symbol: sym,
+          title: `Unhedged ${dir} Exposure in ${sym}`,
+          detail: `Net Delta is ${ev.netDelta} (threshold ±${deltaLimit}). A 1.5% adverse spot move can cause sharp MTM drawdown.`
+        });
+
+        // Propose protective hedge leg
+        const hedgeOpt = ev.netDelta > 0 ? 'PE' : 'CE';
+        const rawStrike = ev.netDelta > 0 ? spot - strikeGap : spot + strikeGap;
+        const hedgeStrike = Math.round(rawStrike / strikeGap) * strikeGap;
+        const chainRow = (ch?.chain || []).find(r => Number(r.strike) === hedgeStrike);
+        const side = chainRow ? (hedgeOpt === 'PE' ? chainRow.pe : chainRow.ce) : null;
+        const hedgePrice = Number(side?.ltp) > 0
+          ? parseFloat(Number(side.ltp).toFixed(2))
+          : parseFloat(GreeksEngine.blackScholesPrice(spot, hedgeStrike, Math.max(1, defaultDte) / 365, GreeksEngine.RISK_FREE_RATE, 0.145, hedgeOpt).toFixed(2));
+        const hedgeLots = Math.max(1, Math.round(Math.abs(ev.netDelta) / (lotSize * 0.45)));
+        repairLegs.push({
+          symbol: sym,
+          action: 'BUY',
+          optionType: hedgeOpt,
+          strike: hedgeStrike,
+          expiry: ch?.selectedExpiry || symPos[0]?.expiry || '',
+          lots: hedgeLots,
+          price: hedgePrice,
+          iv: Number(side?.iv) || 14.5,
+          daysToExpiry: defaultDte,
+          reason: `Neutralize ${sym} ${dir} delta`
+        });
+      }
+
+      // 2. Naked short legs & Gamma/Pin risk
+      const shortCe = symPos.filter(p => p.action === 'SELL' && p.optionType === 'CE').reduce((s, p) => s + (p.lots || 1), 0);
+      const buyCe = symPos.filter(p => p.action === 'BUY' && p.optionType === 'CE').reduce((s, p) => s + (p.lots || 1), 0);
+      const shortPe = symPos.filter(p => p.action === 'SELL' && p.optionType === 'PE').reduce((s, p) => s + (p.lots || 1), 0);
+      const buyPe = symPos.filter(p => p.action === 'BUY' && p.optionType === 'PE').reduce((s, p) => s + (p.lots || 1), 0);
+      if (shortCe > buyCe || shortPe > buyPe) {
+        score -= 20;
+        issues.push({
+          severity: 'HIGH',
+          type: 'NAKED_SHORT',
+          symbol: sym,
+          title: `Naked Short Option(s) in ${sym}`,
+          detail: `Uncapped short leg exposure (${shortCe > buyCe ? 'Call' : ''}${shortCe > buyCe && shortPe > buyPe ? ' & ' : ''}${shortPe > buyPe ? 'Put' : ''}). Adding an OTM protective wing caps max loss and reduces margin.`
+        });
+      }
+
+      for (const p of symPos) {
+        const dte = Number(p.daysToExpiry) || defaultDte;
+        if (p.action === 'SELL' && dte <= gammaDteLimit && Math.abs(spot - Number(p.strike)) / spot <= 0.015) {
+          score -= 15;
+          issues.push({
+            severity: 'MEDIUM',
+            type: 'GAMMA_PIN_RISK',
+            symbol: sym,
+            title: `Gamma / Pin Risk on ${sym} ${p.strike} ${p.optionType}`,
+            detail: `Short strike is within 1.5% of spot (₹${spot.toLocaleString('en-IN')}) with ${dte} DTE.`
+          });
+        }
+        if (!p.slPercent && !p.targetPercent && !p.trailPercent) {
+          positionsMissingRisk.push({
+            id: p.id,
+            symbol: sym,
+            strike: p.strike,
+            optionType: p.optionType,
+            action: p.action
+          });
+        }
+      }
+    }
+
+    if (positionsMissingRisk.length > 0) {
+      score -= Math.min(20, positionsMissingRisk.length * 6);
+      issues.push({
+        severity: 'MEDIUM',
+        type: 'MISSING_SL_TARGET',
+        symbol: primarySymbol,
+        title: `${positionsMissingRisk.length} Open Position(s) Without SL/Target`,
+        detail: `No Stop-Loss or Target configured. Recommended protection: SL ${recSl}% / Target ${recTarget}%.`
+      });
+    }
+
+    const totalFund = Number(status.totalFund) || 1000000;
+    const usedMargin = Number(status.usedMargin) || 0;
+    const utilPct = parseFloat(((usedMargin / totalFund) * 100).toFixed(1));
+    if (utilPct > maxUtilPct) {
+      score -= 15;
+      issues.push({
+        severity: 'MEDIUM',
+        type: 'HIGH_MARGIN_UTILIZATION',
+        symbol: primarySymbol,
+        title: `High Margin Utilization (${utilPct}%)`,
+        detail: `Used margin ₹${usedMargin.toLocaleString('en-IN')} exceeds ${maxUtilPct}% threshold of total funds.`
+      });
+    }
+
+    const healthScore = Math.max(10, Math.min(100, score));
+    const healthStatus = healthScore >= 80 ? 'HEALTHY' : (healthScore >= 55 ? 'MODERATE_RISK' : 'HIGH_RISK');
+    const hasRepairs = repairLegs.length > 0 || positionsMissingRisk.length > 0;
+
+    return {
+      healthScore,
+      status: healthStatus,
+      primarySymbol,
+      spotPrice: Number(primaryChain?.spotPrice) || Number(positions[0]?.spotPrice) || 24350,
+      lotSize: Number(primaryChain?.lotSize) || Number(positions[0]?.lotSize) || 75,
+      portfolioGreeks: {
+        netDelta: parseFloat(totalDelta.toFixed(2)),
+        netGamma: parseFloat(totalGamma.toFixed(4)),
+        netTheta: Math.round(totalTheta),
+        netVega: Math.round(totalVega)
+      },
+      marginUtilizationPct: utilPct,
+      issues,
+      repairBundle: hasRepairs ? {
+        symbol: primarySymbol,
+        legs: repairLegs,
+        positionsToProtect: positionsMissingRisk,
+        recommendedRisk: { slPercent: recSl, targetPercent: recTarget }
+      } : null,
+      summary: issues.length === 0
+        ? `Portfolio Health: ${healthScore}/100 (Healthy). All ${positions.length} open position(s) are within risk thresholds.`
+        : `Portfolio Health: ${healthScore}/100 (${healthStatus.replace('_', ' ')}). Found ${issues.length} risk issue(s) across ${positions.length} open position(s).`
+    };
+  }
 }
 
 module.exports = new StrategyOptimizer();

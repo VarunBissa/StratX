@@ -58,23 +58,43 @@ class OptionAnalyzerApp {
 
     await Promise.all([
       this.fetchSystemConfig(),
-      this.fetchUnderlyings(),
-      this.loadOptionChain()
+      this.fetchUnderlyings()
     ]);
 
-    // Restore saved strategy basket legs if available, else default Bull Call Spread
+    const indexList = this.underlyings.filter(u => u.isIndex !== false);
+    const listToUse = indexList.length > 0 ? indexList : this.underlyings;
+    const isSavedValidIndex = listToUse.some(u => u.symbol === this.currentUnderlying);
+    let skipRestoreLegs = false;
+    if (!isSavedValidIndex && listToUse.length > 0) {
+      const fallback = listToUse.find(u => u.symbol === 'NIFTY') || listToUse[0];
+      this.currentUnderlying = fallback.symbol;
+      this.spotPrice = fallback.spot;
+      this.spotChangePct = fallback.changePct || 0;
+      this.lotSize = fallback.lotSize;
+      this.strikeGap = fallback.strikeGap;
+      const selEl = document.getElementById('underlyingSelect');
+      if (selEl) selEl.value = this.currentUnderlying;
+      skipRestoreLegs = true;
+    }
+
+    await this.loadOptionChain();
+
+    // Restore saved strategy basket legs if available and matching an index, else default Bull Call Spread
     let restored = false;
-    try {
-      const savedLegsRaw = localStorage.getItem('stratx_active_legs');
-      if (savedLegsRaw) {
-        const parsed = JSON.parse(savedLegsRaw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          this.legs = parsed;
-          this.recalculateStrategy();
-          restored = true;
+    if (!skipRestoreLegs) {
+      try {
+        const savedLegsRaw = localStorage.getItem('stratx_active_legs');
+        if (savedLegsRaw) {
+          const parsed = JSON.parse(savedLegsRaw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            this.legs = parsed;
+            this.syncLegsWithChain(this.chainData);
+            this.recalculateStrategy();
+            restored = true;
+          }
         }
-      }
-    } catch (e) { /* ignore */ }
+      } catch (e) { /* ignore */ }
+    }
 
     if (!restored) {
       this.applyStrategyTemplate('bull_call_spread');
@@ -408,7 +428,18 @@ class OptionAnalyzerApp {
     const settingsForm = document.getElementById('settingsForm');
 
     if (btnSettings && modal) {
-      btnSettings.addEventListener('click', () => modal.classList.add('active'));
+      btnSettings.addEventListener('click', () => {
+        const t = this.getRiskThresholds();
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        setVal('cfgRiskDeltaRatio', t.deltaThresholdRatio);
+        setVal('cfgRiskGammaDte', t.gammaDteThreshold);
+        setVal('cfgRiskDefaultSl', t.defaultSlPercent);
+        setVal('cfgRiskDefaultTarget', t.defaultTargetPercent);
+        setVal('cfgRiskMaxUtil', t.maxMarginUtilPct);
+        const chkSkip = document.getElementById('cfgSkipManualPreview');
+        if (chkSkip) chkSkip.checked = Boolean(t.skipManualConsequencePreview);
+        modal.classList.add('active');
+      });
     }
     const closeModal = () => modal && modal.classList.remove('active');
     if (btnCloseModal) btnCloseModal.addEventListener('click', closeModal);
@@ -446,6 +477,17 @@ class OptionAnalyzerApp {
         const clientCode = document.getElementById('cfgAngelClient').value.trim();
         const pin = document.getElementById('cfgAngelPin').value.trim();
         const totp = document.getElementById('cfgAngelTotp').value.trim();
+
+        try {
+          localStorage.setItem('stratx_risk_thresholds', JSON.stringify({
+            deltaThresholdRatio: Number(document.getElementById('cfgRiskDeltaRatio')?.value) || 0.35,
+            gammaDteThreshold: Number(document.getElementById('cfgRiskGammaDte')?.value) >= 0 ? Number(document.getElementById('cfgRiskGammaDte')?.value) : 2,
+            defaultSlPercent: Number(document.getElementById('cfgRiskDefaultSl')?.value) || 30,
+            defaultTargetPercent: Number(document.getElementById('cfgRiskDefaultTarget')?.value) || 50,
+            maxMarginUtilPct: Number(document.getElementById('cfgRiskMaxUtil')?.value) || 60,
+            skipManualConsequencePreview: Boolean(document.getElementById('cfgSkipManualPreview')?.checked)
+          }));
+        } catch (_) {}
 
         try {
           const res = await StratXAuth.authFetch('/api/config', {
@@ -617,7 +659,25 @@ class OptionAnalyzerApp {
           opt.textContent = `${u.name} (${u.symbol})`;
           select.appendChild(opt);
         });
-        select.value = this.currentUnderlying;
+        const matched = listToUse.find(u => u.symbol === this.currentUnderlying);
+        if (matched) {
+          this.lastIndexUnderlying = matched.symbol;
+          this.spotPrice = matched.spot;
+          this.spotChangePct = matched.changePct || 0;
+          this.lotSize = matched.lotSize;
+          this.strikeGap = matched.strikeGap;
+          select.value = this.currentUnderlying;
+        } else if (this.currentUnderlying) {
+          const opt = document.createElement('option');
+          opt.value = this.currentUnderlying;
+          opt.textContent = `${this.currentUnderlying} (Stock)`;
+          opt.dataset.tempStock = 'true';
+          select.appendChild(opt);
+          select.value = this.currentUnderlying;
+        } else if (listToUse.length > 0) {
+          this.currentUnderlying = listToUse[0].symbol;
+          select.value = this.currentUnderlying;
+        }
       }
       this.updateSpotMetrics();
     } catch (e) {
@@ -634,8 +694,13 @@ class OptionAnalyzerApp {
       lotSize = null,
       strikeGap = null,
       reloadChain = true,
-      reconnectStream = true
+      reconnectStream = true,
+      skipRecalculate = false
     } = opts;
+
+    if (!Array.isArray(this.underlyings) || this.underlyings.length === 0) {
+      await this.fetchUnderlyings();
+    }
 
     const select = document.getElementById('underlyingSelect');
     if (select) {
@@ -658,18 +723,32 @@ class OptionAnalyzerApp {
     const expirySelect = document.getElementById('expirySelect');
     if (expirySelect) expirySelect.innerHTML = '';
 
-    if (spotPrice !== null && spotPrice !== undefined) this.spotPrice = Number(spotPrice);
-    if (lotSize !== null && lotSize !== undefined) this.lotSize = Number(lotSize);
-    if (strikeGap !== null && strikeGap !== undefined) this.strikeGap = Number(strikeGap);
+    const indexItem = this.underlyings.find(u => u.symbol === sym);
+    if (spotPrice !== null && spotPrice !== undefined) {
+      this.spotPrice = Number(spotPrice);
+    } else if (indexItem && Number.isFinite(Number(indexItem.spot))) {
+      this.spotPrice = Number(indexItem.spot);
+      this.spotChangePct = Number(indexItem.changePct || 0);
+    }
+    if (lotSize !== null && lotSize !== undefined) {
+      this.lotSize = Number(lotSize);
+    } else if (indexItem && Number.isFinite(Number(indexItem.lotSize))) {
+      this.lotSize = Number(indexItem.lotSize);
+    }
+    if (strikeGap !== null && strikeGap !== undefined) {
+      this.strikeGap = Number(strikeGap);
+    } else if (indexItem && Number.isFinite(Number(indexItem.strikeGap))) {
+      this.strikeGap = Number(indexItem.strikeGap);
+    }
 
     if (chainData) {
-      this.applyChainPayload(chainData);
+      this.applyChainPayload(chainData, { skipRecalculate });
     } else {
       this.updateSpotMetrics();
     }
 
     if (reloadChain) {
-      await this.loadOptionChain();
+      await this.loadOptionChain({ skipRecalculate });
     }
     if (reconnectStream) {
       this.connectMarketStream();
@@ -747,7 +826,7 @@ class OptionAnalyzerApp {
     }
   }
 
-  applyChainPayload(data) {
+  applyChainPayload(data, opts = {}) {
     if (!data) return;
     if (data.symbol && String(data.symbol).toUpperCase() !== this.currentUnderlying) return;
     this.chainData = data;
@@ -793,9 +872,11 @@ class OptionAnalyzerApp {
       this.paperTrading.syncLtpFromChain(data);
     }
 
-    this.syncLegsWithChain(data);
-    this.resolveOutOfWindowLegQuotes(false);
-    this.recalculateStrategy();
+    if (!opts.skipRecalculate) {
+      this.syncLegsWithChain(data);
+      this.resolveOutOfWindowLegQuotes(false);
+      this.recalculateStrategy();
+    }
   }
 
   syncLegsWithChain(data) {
@@ -954,11 +1035,11 @@ class OptionAnalyzerApp {
   }
 
   // Load live/simulated option chain
-  async loadOptionChain() {
+  async loadOptionChain(opts = {}) {
     try {
       const res = await StratXAuth.authFetch(`/api/option-chain?symbol=${this.currentUnderlying}&expiry=${this.currentExpiry}`);
       const data = await res.json();
-      this.applyChainPayload(data);
+      this.applyChainPayload(data, opts);
     } catch (e) {
       console.error('Failed to load option chain:', e);
     }
@@ -1087,8 +1168,11 @@ class OptionAnalyzerApp {
   // Recalculate Greeks, Metrics, Payoff curve, and Scenario table
   recalculateStrategy() {
     try {
-      localStorage.setItem('stratx_underlying', this.currentUnderlying);
-      localStorage.setItem('stratx_active_legs', JSON.stringify(this.legs));
+      const isIndex = this.underlyings.some(u => u.symbol === this.currentUnderlying && u.isIndex !== false);
+      if (isIndex) {
+        localStorage.setItem('stratx_underlying', this.currentUnderlying);
+        localStorage.setItem('stratx_active_legs', JSON.stringify(this.legs));
+      }
     } catch (e) { /* ignore */ }
 
     const activeLegs = this.legs.filter(l => l.enabled !== false);
@@ -1309,6 +1393,23 @@ class OptionAnalyzerApp {
     tbody.innerHTML = html;
   }
 
+  getRiskThresholds() {
+    const defaults = {
+      deltaThresholdRatio: 0.35,
+      gammaDteThreshold: 2,
+      defaultSlPercent: 30,
+      defaultTargetPercent: 50,
+      maxMarginUtilPct: 60,
+      skipManualConsequencePreview: false
+    };
+    try {
+      const raw = localStorage.getItem('stratx_risk_thresholds');
+      return raw ? { ...defaults, ...JSON.parse(raw) } : defaults;
+    } catch {
+      return defaults;
+    }
+  }
+
   // Get current state snapshot for the AI agent context
   getCurrentStateSummary() {
     const chainRows = Array.isArray(this.chainData?.chain) ? this.chainData.chain : [];
@@ -1324,6 +1425,24 @@ class OptionAnalyzerApp {
       .sort((a, b) => (Number(b.pe?.oi ?? b.putOI) || 0) - (Number(a.pe?.oi ?? a.putOI) || 0))
       .slice(0, 3)
       .map(r => ({ strike: r.strike, putOI: r.pe?.oi ?? r.putOI ?? 0 }));
+
+    const dayWiseRows = Array.from(document.querySelectorAll('#daywiseTableBody tr:not(.empty-row)'));
+    const dayWisePreview = dayWiseRows.length > 0
+      ? [dayWiseRows[0], dayWiseRows[1], dayWiseRows[dayWiseRows.length - 1]]
+          .filter(Boolean)
+          .map(tr => ({
+            day: tr.children[0]?.textContent?.trim(),
+            dte: tr.children[1]?.textContent?.trim(),
+            pnl: tr.children[2]?.textContent?.trim()
+          }))
+      : null;
+
+    const stockContext = this.stockDetail?.currentSymbol ? {
+      symbol: this.stockDetail.currentSymbol,
+      ltp: this.stockDetail.currentChain?.spotPrice || this.stockDetail.currentOverview?.ltp || null,
+      selectedExpiry: this.stockDetail.currentExpiry || this.stockDetail.currentChain?.selectedExpiry || null,
+      pcr: this.stockDetail.currentChain?.pcr ?? null
+    } : null;
 
     return {
       underlying: this.currentUnderlying,
@@ -1357,7 +1476,16 @@ class OptionAnalyzerApp {
         topCallStrikes,
         topPutStrikes
       },
+      stockContext,
+      dayWisePreview,
+      activeAlerts: (this.alertManager?.alerts || []).filter(a => a.active).map(a => ({
+        symbol: a.symbol, type: a.type, value: a.value, autoExecute: a.autoExecute
+      })),
+      ledgerSummary: this.ledgerView?.ledgerData?.summary || null,
+      riskThresholds: this.getRiskThresholds(),
       paper: this.paperTrading ? {
+        totalFund: this.paperTrading.status?.totalFund ?? null,
+        usedMargin: this.paperTrading.status?.usedMargin ?? null,
         availableFund: this.paperTrading.status?.availableFund ?? null,
         unrealizedPnl: this.paperTrading.status?.unrealizedPnl ?? null,
         positions: (this.paperTrading.positions || []).map(p => ({
@@ -1366,8 +1494,14 @@ class OptionAnalyzerApp {
           action: p.action,
           optionType: p.optionType,
           strike: p.strike,
+          expiry: p.expiry,
           lots: p.lots,
-          unrealizedPnl: p.unrealizedPnl
+          entryPrice: p.entryPrice,
+          ltp: p.ltp,
+          unrealizedPnl: p.unrealizedPnl,
+          slPercent: p.slPercent,
+          targetPercent: p.targetPercent,
+          trailPercent: p.trailPercent
         }))
       } : null
     };
@@ -1383,22 +1517,18 @@ class OptionAnalyzerApp {
 
   // Load a proposed strategy from the in-chat Strategy Card into Payoff Analysis
   async loadProposedStrategy(legs, symbol) {
-    if (symbol && symbol.toUpperCase() !== this.currentUnderlying) {
-      this.currentUnderlying = symbol.toUpperCase();
-      const item = this.underlyings.find(u => u.symbol === this.currentUnderlying);
-      if (item) {
-        this.spotPrice = item.spot;
-        this.spotChangePct = item.changePct || 0;
-        this.lotSize = item.lotSize;
-        this.strikeGap = item.strikeGap;
-      }
-      this.currentExpiry = '';
-      const sel = document.getElementById('underlyingSelect');
-      if (sel) sel.value = this.currentUnderlying;
-      this.updateSpotMetrics();
-      await this.loadOptionChain();
-      this.connectMarketStream();
+    const targetSym = symbol ? symbol.toUpperCase() : this.currentUnderlying;
+    const sel = document.getElementById('underlyingSelect');
+    const targetExp = legs?.[0]?.expiry || '';
+    if (targetSym !== this.currentUnderlying || (sel && sel.value !== targetSym)) {
+      await this.setAnalyzerContext(targetSym, {
+        expiry: targetExp,
+        reloadChain: true,
+        reconnectStream: true,
+        skipRecalculate: true
+      });
     }
+    const defaultDte = this.chainData?.daysToExpiry || 7;
     this.legs = (legs || []).map((l, idx) => ({
       id: l.id || `leg_${Date.now()}_${idx}`,
       action: l.action,
@@ -1407,12 +1537,12 @@ class OptionAnalyzerApp {
       expiry: l.expiry || this.currentExpiry,
       lots: Number(l.lots) || 1,
       price: Number(l.price) || 0,
-      iv: Number(l.iv) || 14.5
+      iv: Number(l.iv) || 14.5,
+      daysToExpiry: Number(l.daysToExpiry) || defaultDte
     }));
     this.syncLegsWithChain(this.chainData);
     this.recalculateStrategy();
-    const payoffTab = document.querySelector('.tab-btn[data-tab="tab-payoff"]');
-    if (payoffTab) payoffTab.click();
+    this.switchTab('tab-strategy');
     this.showToast(`Loaded ${this.legs.length}-leg strategy into Payoff Analysis`, 'success');
   }
 
@@ -1806,6 +1936,120 @@ class OptionAnalyzerApp {
         this.updateSpotMetrics();
       }
     }, 15000);
+  }
+
+  async showConsequencePreview(simPayload, onConfirm, title = 'Pre-Execution Consequence & Impact Preview') {
+    const modal = document.getElementById('consequencePreviewModal');
+    const body = document.getElementById('consequenceModalBody');
+    const titleEl = document.getElementById('consequenceModalTitle');
+    const btnClose = document.getElementById('btnCloseConsequenceModal');
+    const btnCancel = document.getElementById('btnCancelConsequence');
+    const btnConfirm = document.getElementById('btnConfirmConsequence');
+    if (!modal || !body || !btnConfirm) {
+      return typeof onConfirm === 'function' ? await onConfirm() : null;
+    }
+
+    if (titleEl) titleEl.innerHTML = `${title} <span class="paper-pill">DRY RUN</span>`;
+    body.innerHTML = '<p class="modal-intro">Simulating margin, statutory charges, Greeks, payoff, and stress-test consequences...</p>';
+    btnConfirm.disabled = true;
+    btnConfirm.textContent = 'Simulating...';
+    modal.classList.add('active');
+
+    const close = () => modal.classList.remove('active');
+    if (btnClose) btnClose.onclick = close;
+    if (btnCancel) btnCancel.onclick = close;
+
+    try {
+      const res = await StratXAuth.authFetch('/api/ai/simulate-consequences', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(simPayload)
+      });
+      const c = await res.json();
+      if (!res.ok) throw new Error(c.error || 'Simulation failed');
+
+      const cap = c.capital || {};
+      const b = c.before || {};
+      const a = c.after || {};
+      const fmtInr = (n) => `${Number(n) < 0 ? '-' : ''}₹${Math.abs(Math.round(Number(n) || 0)).toLocaleString('en-IN')}`;
+      const fmtSignedInr = (n) => `${Number(n) >= 0 ? '+' : '-'}₹${Math.abs(Math.round(Number(n) || 0)).toLocaleString('en-IN')}`;
+
+      const legsHtml = (c.legsAdded || []).map(l => `
+        <span class="conseq-leg-pill ${l.action === 'BUY' ? 'buy' : 'sell'}">${l.action} ${l.lots}L ${l.strike} ${l.optionType} @ ₹${l.price}</span>
+      `).join('');
+
+      const closedHtml = (c.positionsClosed || []).map(p => `
+        <span class="conseq-leg-pill sell">CLOSE ${p.action} ${p.lots}L ${p.strike} ${p.optionType} (Entry ₹${p.entryPrice} → ₹${p.ltp})</span>
+      `).join('');
+
+      const warningsHtml = (c.warnings || []).map(w => `
+        <div class="conseq-warn conseq-warn-${String(w.severity || 'INFO').toLowerCase()}">
+          <strong>[${w.severity}]</strong> ${w.message}
+        </div>
+      `).join('');
+
+      const stressHtml = (c.stressScenarios || []).map(s => `
+        <div class="conseq-stress-cell">
+          <div class="conseq-stress-lbl">${s.label}</div>
+          <div class="conseq-stress-val ${s.pnl >= 0 ? 'text-success' : 'text-danger'}">${fmtSignedInr(s.pnl)}</div>
+        </div>
+      `).join('');
+
+      body.innerHTML = `
+        <div class="conseq-section">
+          <div class="conseq-section-title">Proposed Action (${c.symbol} • Spot ₹${Number(c.spotPrice).toLocaleString('en-IN')})</div>
+          <div class="conseq-legs-wrap">${legsHtml || closedHtml || '<span class="field-hint">Risk / SL-Target rule update on existing positions</span>'}</div>
+        </div>
+        <div class="conseq-grid-2">
+          <div class="conseq-card">
+            <div class="conseq-card-hdr">Capital &amp; Charges Impact</div>
+            <div class="conseq-row"><span>Available Funds (Now)</span><strong>${fmtInr(cap.currentAvailableFund)}</strong></div>
+            <div class="conseq-row"><span>Margin Change</span><strong class="${cap.marginDelta > 0 ? 'text-danger' : 'text-success'}">${fmtSignedInr(cap.marginDelta)}</strong></div>
+            <div class="conseq-row"><span>Est. Brokerage &amp; Taxes</span><strong>${fmtInr(cap.charges?.totalCharges || 0)}</strong></div>
+            <div class="conseq-row"><span>Post-Trade Available</span><strong class="${cap.marginSufficient ? '' : 'text-danger'}">${fmtInr(cap.postTradeAvailableFund)}</strong></div>
+            <div class="conseq-row"><span>Margin Utilization</span><strong>${cap.capitalUtilizationPct}%</strong></div>
+          </div>
+          <div class="conseq-card">
+            <div class="conseq-card-hdr">Portfolio Greeks &amp; Risk (Before → After)</div>
+            <div class="conseq-row"><span>Net Delta</span><strong>${b.netDelta ?? 0} → ${a.netDelta ?? 0}</strong></div>
+            <div class="conseq-row"><span>Theta / Day</span><strong>₹${b.netTheta ?? 0} → ₹${a.netTheta ?? 0}</strong></div>
+            <div class="conseq-row"><span>POP (%)</span><strong>${b.pop ?? 0}% → ${a.pop ?? 0}%</strong></div>
+            <div class="conseq-row"><span>Max Profit</span><strong>${typeof a.maxProfit === 'number' ? fmtInr(a.maxProfit) : (a.maxProfit || '--')}</strong></div>
+            <div class="conseq-row"><span>Max Loss</span><strong class="text-danger">${typeof a.maxLoss === 'number' ? fmtInr(a.maxLoss) : (a.maxLoss || '--')}</strong></div>
+          </div>
+        </div>
+        ${stressHtml ? `
+          <div class="conseq-section">
+            <div class="conseq-section-title">Post-Trade Stress Consequences (What-If)</div>
+            <div class="conseq-stress-grid">${stressHtml}</div>
+          </div>
+        ` : ''}
+        ${warningsHtml ? `<div class="conseq-warnings">${warningsHtml}</div>` : ''}
+      `;
+
+      btnConfirm.disabled = cap.marginSufficient === false;
+      btnConfirm.textContent = cap.marginSufficient === false ? 'Insufficient Margin' : 'Confirm & Execute';
+      btnConfirm.onclick = async () => {
+        btnConfirm.disabled = true;
+        btnConfirm.textContent = 'Executing...';
+        try {
+          if (typeof onConfirm === 'function') await onConfirm(c);
+          close();
+        } catch (execErr) {
+          this.showToast(execErr.message || 'Execution failed', 'error');
+          btnConfirm.disabled = false;
+          btnConfirm.textContent = 'Confirm & Execute';
+        }
+      };
+    } catch (err) {
+      body.innerHTML = `<div class="conseq-warn conseq-warn-high">${err.message}</div>`;
+      btnConfirm.disabled = false;
+      btnConfirm.textContent = 'Proceed Anyway';
+      btnConfirm.onclick = async () => {
+        if (typeof onConfirm === 'function') await onConfirm(null);
+        close();
+      };
+    }
   }
 
   showToast(message, type = 'info') {

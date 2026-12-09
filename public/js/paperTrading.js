@@ -226,13 +226,33 @@ class PaperTradingManager {
     }
   }
 
-  async executeCurrentBasket() {
+  async executeCurrentBasket(skipPreview = false) {
     const activeLegs = (this.app.legs || []).filter(l => l.enabled !== false);
     if (activeLegs.length === 0) {
       this.app.showToast('Enable or add at least one strategy leg before executing a paper trade', 'error');
       return false;
     }
 
+    const skipSetting = Boolean(this.app.getRiskThresholds?.().skipManualConsequencePreview);
+    if (!skipPreview && !skipSetting && typeof this.app.showConsequencePreview === 'function') {
+      return new Promise((resolve) => {
+        this.app.showConsequencePreview({
+          actionType: 'basket_trade',
+          symbol: this.app.currentUnderlying,
+          spotPrice: this.app.spotPrice,
+          lotSize: this.app.lotSize,
+          legs: activeLegs
+        }, async () => {
+          const ok = await this._commitBasketExecution(activeLegs);
+          resolve(ok);
+        }, `Consequences: Execute ${this.app.currentUnderlying} Basket (${activeLegs.length}L)`);
+      });
+    }
+
+    return await this._commitBasketExecution(activeLegs);
+  }
+
+  async _commitBasketExecution(activeLegs) {
     try {
       const res = await StratXAuth.authFetch('/api/paper/order/basket', {
         method: 'POST',
@@ -284,21 +304,27 @@ class PaperTradingManager {
     const primarySym = (this.positions[0].symbol || this.app.currentUnderlying || 'NIFTY').toUpperCase();
     const matchingPositions = this.positions.filter(p => String(p.symbol || '').toUpperCase() === primarySym);
     const primaryExpiry = matchingPositions[0]?.expiry || '';
+    const primaryLotSize = matchingPositions[0]?.lotSize ? Number(matchingPositions[0].lotSize) : null;
+    const sel = document.getElementById('underlyingSelect');
+    const needsContextSync =
+      primarySym !== this.app.currentUnderlying ||
+      (sel && sel.value !== primarySym) ||
+      (primaryExpiry && primaryExpiry !== this.app.currentExpiry);
 
-    if (primarySym !== this.app.currentUnderlying) {
+    if (needsContextSync) {
       if (typeof this.app.setAnalyzerContext === 'function') {
         await this.app.setAnalyzerContext(primarySym, {
-          expiry: primaryExpiry,
+          expiry: primaryExpiry || this.app.currentExpiry,
+          lotSize: primaryLotSize,
           reloadChain: true,
-          reconnectStream: true
+          reconnectStream: true,
+          skipRecalculate: true
         });
       } else {
         this.app.currentUnderlying = primarySym;
-        await this.app.loadOptionChain();
+        if (primaryExpiry) this.app.currentExpiry = primaryExpiry;
+        await this.app.loadOptionChain({ skipRecalculate: true });
       }
-    } else if (primaryExpiry && primaryExpiry !== this.app.currentExpiry) {
-      this.app.currentExpiry = primaryExpiry;
-      await this.app.loadOptionChain();
     }
 
     this.app.legs = matchingPositions.map((pos, idx) => ({
@@ -315,6 +341,7 @@ class PaperTradingManager {
       enabled: true
     }));
 
+    this.app.switchTab?.('tab-strategy');
     this.app.recalculateStrategy();
     document.querySelector('.chart-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     this.app.showToast(

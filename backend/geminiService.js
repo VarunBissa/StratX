@@ -2,6 +2,7 @@ const axios = require('axios');
 const strategyOptimizer = require('./strategyOptimizer');
 const { AngelOneService } = require('./angelOneService');
 const backtestService = require('./backtestService');
+const paperTradeService = require('./paperTradeService');
 
 class GeminiService {
   constructor() {
@@ -323,6 +324,63 @@ class GeminiService {
             applyToAll: { type: 'BOOLEAN', description: 'Set true to apply to all open paper positions' }
           }
         }
+      },
+      {
+        name: 'diagnose_portfolio_risk',
+        description: 'Inspect ALL open paper positions together across symbols for unhedged directional delta exposure, naked shorts, gamma/pin risk, missing SL/Target rules, and margin utilization. Returns a Portfolio Risk Doctor card with one-click repair preview.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            symbol: { type: 'STRING', description: 'Optional symbol filter' }
+          }
+        }
+      },
+      {
+        name: 'analyze_oi_and_stock',
+        description: 'Analyze live Option Chain OI walls (PCR, Max Pain, Top Call/Put OI, IV Skew) and Stock fundamentals/quote for an index or stock symbol.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            symbol: { type: 'STRING', description: 'Index or stock symbol, e.g. NIFTY, BANKNIFTY, RELIANCE' }
+          }
+        }
+      },
+      {
+        name: 'analyze_trading_journal',
+        description: 'Analyze the user closed paper trade ledger for win rate, expectancy, profit factor, strategy performance breakdown, and recurring mistake patterns.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {}
+        }
+      },
+      {
+        name: 'create_conditional_rule',
+        description: 'Create a conditional alert or automation rule from natural language (e.g. portfolio P&L target/SL, spot + delta trigger). Defaults to notify + 1-click confirm.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            symbol: { type: 'STRING', description: 'Target symbol' },
+            type: { type: 'STRING', enum: ['SPOT_CROSS_ABOVE', 'SPOT_CROSS_BELOW', 'PORTFOLIO_TARGET', 'PORTFOLIO_SL', 'SPOT_AND_DELTA', 'PCR_ABOVE', 'PCR_BELOW', 'IV_ABOVE', 'IV_BELOW'] },
+            value: { type: 'NUMBER', description: 'Trigger threshold value' },
+            deltaThreshold: { type: 'NUMBER', description: 'Optional portfolio delta threshold for SPOT_AND_DELTA' },
+            autoExecute: { type: 'BOOLEAN', description: 'Whether to auto-execute on trigger (default false: notify + confirm)' },
+            note: { type: 'STRING', description: 'Human-readable rule description' }
+          },
+          required: ['type', 'value']
+        }
+      },
+      {
+        name: 'run_strategy_workflow',
+        description: 'Multi-step Plan -> Backtest -> Proposal workflow: optimizes a strategy, runs historical backtest validation, and returns a Strategy Proposal Card with backtest metrics.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            symbol: { type: 'STRING' },
+            outlook: { type: 'STRING', enum: ['bullish', 'bearish', 'rangebound', 'volatile'] },
+            minWinRate: { type: 'NUMBER', description: 'Optional minimum backtest win rate % gate' },
+            positionStyle: { type: 'STRING', enum: ['any', 'buy', 'sell'] }
+          }
+        }
       }
     ];
   }
@@ -341,7 +399,7 @@ Your goals:
    - If the user asks for **option selling** ("option selling", "theta decay", "credit spread", "iron condor"), set \`positionStyle: "sell"\`.
    - NEVER invent a \`minPop\` target unless the user explicitly asks for a POP percentage (e.g. ">70% POP").
    - If the user is correcting you, asking a follow-up question, or asking for guidance/suggestions without requesting a trade card, respond conversationally with clear reasoning grounded in live Spot, PCR, Max Pain, ATM IV, and OI walls—and if they asked for a buying setup, provide a pure BUY-only setup!
-2. Call \`find_strategy_by_criteria\` when asked to design/recommend a strategy, \`compare_strategies\` when asked to compare options, \`suggest_position_adjustment\` when asked to repair/adjust open positions, \`run_stress_test\` for What-If scenarios, and \`set_position_risk\` for SL/Target/Trailing SL rules.
+2. Call \`find_strategy_by_criteria\` when asked to design/recommend a strategy, \`compare_strategies\` when asked to compare options, \`suggest_position_adjustment\` when asked to repair/adjust a single position, \`diagnose_portfolio_risk\` when asked to inspect overall portfolio risk/health/exposure, \`analyze_oi_and_stock\` for OI/stock deep-dives, \`analyze_trading_journal\` for ledger/mistake coaching, \`create_conditional_rule\` for conditional alerts/automations, \`run_strategy_workflow\` for multi-step plan+backtest+execute flows, \`run_stress_test\` for What-If scenarios, and \`set_position_risk\` for SL/Target/Trailing SL rules.
 3. You also have DIRECT ACTION-TAKING POWERS for \`build_strategy\`, \`hedge_delta\`, \`create_alert\`, \`place_paper_trade\`, \`roll_position\`, \`square_off_position\`, \`save_basket\`, \`load_basket\`, \`show_pnl\`, and \`run_backtest\`.
 4. IMPORTANT: All trading in this app is 100% VIRTUAL PAPER TRADING. Never claim to place real-money orders.
 5. Always remain concise, structured, professional, and mathematically rigorous.`;
@@ -439,6 +497,101 @@ Your goals:
     return { backtestResult: result, summary };
   }
 
+  async _resolvePortfolioRiskDoctor(params = {}, currentAppState = {}, userId = null) {
+    const positions = userId
+      ? paperTradeService.getPositions(userId)
+      : (currentAppState?.paper?.positions || []);
+    const status = userId
+      ? paperTradeService.getStatus(userId)
+      : (currentAppState?.paper || {});
+    const thresholds = currentAppState?.riskThresholds || {};
+
+    const symbols = [...new Set(positions.map(p => String(p.symbol || 'NIFTY').toUpperCase()))];
+    const chainsBySymbol = {};
+    for (const sym of symbols.slice(0, 4)) {
+      try {
+        chainsBySymbol[sym] = await AngelOneService.getLiveOptionChain(sym);
+      } catch (_) {}
+    }
+
+    const report = strategyOptimizer.diagnosePortfolioRisk({
+      positions,
+      chainsBySymbol,
+      status,
+      thresholds
+    });
+
+    return {
+      report,
+      summary: report.summary
+    };
+  }
+
+  async _resolveOiAndStockAnalysis(params = {}, currentAppState = {}) {
+    const symbol = (params.symbol || currentAppState?.stockContext?.symbol || currentAppState?.underlying || 'NIFTY').toUpperCase();
+    const chainData = await AngelOneService.getLiveOptionChain(symbol);
+    const analysis = strategyOptimizer.analyzeMarket(chainData);
+    const callWall = analysis.topCallStrikes?.[0]?.strike || analysis.atmStrike;
+    const putWall = analysis.topPutStrikes?.[0]?.strike || analysis.atmStrike;
+
+    return {
+      analysis,
+      summary: `**${symbol} OI & Market Snapshot** (Spot ₹${analysis.spotPrice.toLocaleString('en-IN')}): Bias **${analysis.bias}**, PCR **${analysis.pcr}**, Max Pain **₹${analysis.maxPainStrike.toLocaleString('en-IN')}**, ATM IV **${analysis.atmIv}%** (${analysis.ivRegime}, ${analysis.skewBias}). Key Put Wall: **${putWall}**, Key Call Wall: **${callWall}**.`
+    };
+  }
+
+  _resolveJournalInsights(userId = null) {
+    if (!userId) {
+      return { insights: null, summary: 'Sign in to inspect your personal paper trading journal.' };
+    }
+    const insights = paperTradeService.getJournalInsights(userId);
+    if (!insights || insights.totalTrades === 0) {
+      return { insights, summary: insights?.coachNote || 'No closed trades in your ledger yet.' };
+    }
+    const topPattern = insights.mistakePatterns?.[0] || 'Keep maintaining disciplined position sizing.';
+    return {
+      insights,
+      summary: `**Trading Journal Coach (${insights.totalTrades} closed trades)**: Win Rate **${insights.summary.winRate}%**, Profit Factor **${insights.profitFactor}**, Avg Win **₹${insights.avgWin.toLocaleString('en-IN')}** vs Avg Loss **₹${insights.avgLoss.toLocaleString('en-IN')}**. Key insight: ${topPattern}`
+    };
+  }
+
+  _resolveConditionalRule(params = {}, currentAppState = {}) {
+    const symbol = (params.symbol || currentAppState?.underlying || 'NIFTY').toUpperCase();
+    const rule = {
+      symbol,
+      type: params.type || 'PORTFOLIO_TARGET',
+      value: Number(params.value) || 5000,
+      deltaThreshold: params.deltaThreshold ?? null,
+      autoExecute: Boolean(params.autoExecute),
+      note: params.note || `${params.type || 'PORTFOLIO_TARGET'} @ ${params.value}`
+    };
+    return {
+      conditionalRule: rule,
+      summary: `Prepared conditional rule for **${symbol}**: **${rule.type}** at **${rule.value}** (${rule.autoExecute ? 'Auto-Execute enabled' : 'Notify + 1-Click Confirm'}).`
+    };
+  }
+
+  async _resolveStrategyWorkflow(params = {}, currentAppState = {}, userId = null) {
+    const symbol = (params.symbol || currentAppState?.underlying || 'NIFTY').toUpperCase();
+    const res = await this._resolveStrategyProposal({
+      symbol,
+      outlook: params.outlook || 'rangebound',
+      positionStyle: params.positionStyle || 'any'
+    }, currentAppState);
+    if (!res?.proposal) return null;
+
+    const stratKey = (res.proposal.strategyId || 'iron_condor').toLowerCase();
+    const bt = await this._resolveBacktestAnalysis({ symbol, strategy: stratKey }, currentAppState, userId);
+    const minWin = Number(params.minWinRate) || 0;
+    const gatePassed = !minWin || (bt?.backtestResult?.summary?.winRate || 0) >= minWin;
+
+    return {
+      strategyProposal: res.proposal,
+      backtestResult: bt?.backtestResult || null,
+      summary: `${res.summary}\n\n${bt?.summary || ''}${minWin ? `\n\nWorkflow Gate (Win Rate ≥ ${minWin}%): **${gatePassed ? 'PASSED' : 'NOT MET'}**.` : ''}`
+    };
+  }
+
   // Fallback intelligent agent when API key is not yet set or offline
   async generateLocalAgentResponse(userMessage, currentAppState, userId = null) {
     const text = userMessage.toLowerCase();
@@ -513,10 +666,35 @@ Your goals:
       }
     }
 
-    // 2. Position repair / adjustment
+    // 2. Portfolio Risk Doctor / Single Position Repair
+    if (text.includes('portfolio risk') || text.includes('risk doctor') || text.includes('check my risk') || text.includes('diagnose')) {
+      const res = await this._resolvePortfolioRiskDoctor({ symbol: matchedSym }, currentAppState, userId);
+      return { reply: res.summary, action: null, actions: [], portfolioRiskReport: res.report };
+    }
     if (text.includes('adjust') || text.includes('repair') || (text.includes('fix') && text.includes('position'))) {
       const res = await this._resolvePositionAdjustment({ symbol: matchedSym }, currentAppState);
       return { reply: res.summary, action: null, actions: [], positionAdjustment: res.adjustment };
+    }
+
+    // 2b. Trading Journal / Mistake Pattern Coach
+    if (text.includes('journal') || text.includes('mistake') || text.includes('ledger insight') || text.includes('my trading pattern')) {
+      const res = this._resolveJournalInsights(userId);
+      return { reply: res.summary, action: null, actions: [], journalInsights: res.insights };
+    }
+
+    // 2c. OI & Stock Deep-Dive
+    if (text.includes('oi analysis') || text.includes('max pain') || text.includes('pcr') || text.includes('oi wall')) {
+      const res = await this._resolveOiAndStockAnalysis({ symbol: matchedSym }, currentAppState);
+      return { reply: res.summary, action: null, actions: [] };
+    }
+
+    // 2d. Conditional Rule / Automation
+    if ((text.includes('if ') && (text.includes('square off') || text.includes('alert') || text.includes('profit') || text.includes('loss'))) || text.includes('conditional rule')) {
+      const numMatch = text.match(/₹?\s*(\d+(?:,\d+)*(?:\.\d+)?)/);
+      const val = numMatch ? Number(numMatch[1].replace(/,/g, '')) : 5000;
+      const ruleType = text.includes('loss') ? 'PORTFOLIO_SL' : (text.includes('profit') || text.includes('square off') ? 'PORTFOLIO_TARGET' : 'SPOT_CROSS_ABOVE');
+      const res = this._resolveConditionalRule({ symbol: matchedSym, type: ruleType, value: val, note: userMessage }, currentAppState);
+      return { reply: res.summary, action: null, actions: [], conditionalRule: res.conditionalRule };
     }
 
     // 3. What-If stress test
@@ -752,25 +930,58 @@ Your goals:
     return modelsToTry.length > 0 ? modelsToTry : candidates;
   }
 
-  _buildContextPrompt(currentAppState = {}) {
+  _buildContextPrompt(currentAppState = {}, userId = null) {
+    if (!currentAppState || Object.keys(currentAppState).length === 0) return '';
     const g = currentAppState.greeks || {};
     const m = currentAppState.market || {};
     const p = currentAppState.paper || {};
-    const openPositions = Array.isArray(p.positions) ? p.positions.slice(0, 8) : [];
+    let openPositions = Array.isArray(p.positions) ? p.positions : [];
+    let availableFund = p.availableFund;
+    let unrealizedPnl = p.unrealizedPnl;
+    let journalSummary = currentAppState.ledgerSummary || null;
+
+    if (userId) {
+      try {
+        const srvStatus = paperTradeService.getStatus(userId);
+        const srvPositions = paperTradeService.getPositions(userId);
+        if (srvStatus) {
+          availableFund = srvStatus.availableFund;
+          unrealizedPnl = srvStatus.unrealizedPnl;
+        }
+        if (Array.isArray(srvPositions) && srvPositions.length > 0) {
+          openPositions = srvPositions.map(pos => ({
+            id: pos.id, symbol: pos.symbol, action: pos.action, optionType: pos.optionType,
+            strike: pos.strike, expiry: pos.expiry, lots: pos.lots, entryPrice: pos.entryPrice,
+            ltp: pos.ltp, unrealizedPnl: pos.unrealizedPnl, slPercent: pos.slPercent, targetPercent: pos.targetPercent
+          }));
+        }
+        if (!journalSummary) {
+          journalSummary = paperTradeService.getLedger(userId)?.summary || null;
+        }
+      } catch (_) {}
+    }
+
+    const stockCtx = currentAppState.stockContext ? `- Stock Options Tab Context: ${JSON.stringify(currentAppState.stockContext)}\n` : '';
+    const dayWiseCtx = currentAppState.dayWisePreview ? `- Day-Wise T+0/T+1/Expiry Preview: ${JSON.stringify(currentAppState.dayWisePreview)}\n` : '';
+    const alertsCtx = Array.isArray(currentAppState.activeAlerts) && currentAppState.activeAlerts.length > 0
+      ? `- Active Alerts (${currentAppState.activeAlerts.length}): ${JSON.stringify(currentAppState.activeAlerts.slice(0, 5))}\n`
+      : '';
+    const ledgerCtx = journalSummary ? `- Closed Ledger Summary: ${JSON.stringify(journalSummary)}\n` : '';
+
     return `CURRENT APP STATE:\n` +
-      `- Underlying: ${currentAppState.underlying || 'NIFTY'} (Lot Size: ${currentAppState.lotSize || 'N/A'})\n` +
-      `- Selected Expiry: ${currentAppState.selectedExpiry || 'N/A'} | Available Expiries: ${JSON.stringify(currentAppState.availableExpiries || [])}\n` +
       `- Active Tab: ${currentAppState.activeTab || 'tab-strategy'}\n` +
-      `- Spot Price: ₹${currentAppState.spotPrice || 24350}\n` +
+      `- Underlying: ${currentAppState.underlying || 'NIFTY'} (Spot: ₹${currentAppState.spotPrice || 'N/A'}, Lot Size: ${currentAppState.lotSize || 75})\n` +
+      `- Selected Expiry: ${currentAppState.selectedExpiry || 'N/A'} | Available Expiries: ${JSON.stringify(currentAppState.availableExpiries || [])}\n` +
       `- Active Legs: ${JSON.stringify(currentAppState.legs || [])}\n` +
       `- Strategy Metrics: Max Profit: ${currentAppState.maxProfit || 'N/A'}, Max Loss: ${currentAppState.maxLoss || 'N/A'}, POP: ${currentAppState.pop || 'N/A'}\n` +
       `- Portfolio Greeks: Delta=${g.netDelta ?? 'N/A'}, Gamma=${g.netGamma ?? 'N/A'}, Theta=${g.netTheta ?? 'N/A'}, Vega=${g.netVega ?? 'N/A'}\n` +
       `- Option Chain Signals: PCR=${m.pcr ?? 'N/A'}, MaxPain=${m.maxPain ?? 'N/A'}, ATM Strike=${m.atmStrike ?? 'N/A'}, ATM IV=${m.atmIv ?? 'N/A'}%, TopCallOI=${JSON.stringify(m.topCallStrikes || [])}, TopPutOI=${JSON.stringify(m.topPutStrikes || [])}\n` +
-      `- Paper Account: AvailableFund=₹${p.availableFund ?? 'N/A'}, UnrealizedPnL=₹${p.unrealizedPnl ?? 'N/A'}, OpenPositions=${JSON.stringify(openPositions)}\n\n`;
+      `- Paper Account: AvailableFund=₹${availableFund ?? 'N/A'}, UnrealizedPnL=₹${unrealizedPnl ?? 'N/A'}, OpenPositions=${JSON.stringify(openPositions)}\n` +
+      stockCtx + dayWiseCtx + alertsCtx + ledgerCtx + '\n';
   }
 
-  _buildRequestBody(message, history = [], currentAppState = {}) {
-    const contextPrompt = this._buildContextPrompt(currentAppState);
+  _buildRequestBody(message, history = [], currentAppState = {}, userId = null) {
+    const contextPrompt = this._buildContextPrompt(currentAppState, userId);
     const contents = [];
     if (Array.isArray(history)) {
       for (const item of history.slice(-6)) {
@@ -804,6 +1015,9 @@ Your goals:
     let strategyProposal = null;
     let strategyComparison = null;
     let positionAdjustment = null;
+    let portfolioRiskReport = null;
+    let journalInsights = null;
+    let conditionalRule = null;
     let stressTest = null;
     let backtestResult = null;
     const remainingActions = [];
@@ -819,6 +1033,25 @@ Your goals:
       } else if (act.name === 'suggest_position_adjustment') {
         const res = await this._resolvePositionAdjustment(act.parameters || {}, currentAppState);
         if (res) { positionAdjustment = res.adjustment; summaries.push(res.summary); }
+      } else if (act.name === 'diagnose_portfolio_risk') {
+        const res = await this._resolvePortfolioRiskDoctor(act.parameters || {}, currentAppState, userId);
+        if (res) { portfolioRiskReport = res.report; summaries.push(res.summary); }
+      } else if (act.name === 'analyze_oi_and_stock') {
+        const res = await this._resolveOiAndStockAnalysis(act.parameters || {}, currentAppState);
+        if (res) { summaries.push(res.summary); }
+      } else if (act.name === 'analyze_trading_journal') {
+        const res = this._resolveJournalInsights(userId);
+        if (res) { journalInsights = res.insights; summaries.push(res.summary); }
+      } else if (act.name === 'create_conditional_rule') {
+        const res = this._resolveConditionalRule(act.parameters || {}, currentAppState);
+        if (res) { conditionalRule = res.conditionalRule; summaries.push(res.summary); }
+      } else if (act.name === 'run_strategy_workflow') {
+        const res = await this._resolveStrategyWorkflow(act.parameters || {}, currentAppState, userId);
+        if (res) {
+          strategyProposal = res.strategyProposal;
+          backtestResult = res.backtestResult;
+          summaries.push(res.summary);
+        }
       } else if (act.name === 'run_stress_test') {
         const res = this._resolveStressTest(act.parameters || {}, currentAppState);
         if (res) { stressTest = res.stressTest; summaries.push(res.summary); }
@@ -860,6 +1093,9 @@ Your goals:
       strategyProposal,
       strategyComparison,
       positionAdjustment,
+      portfolioRiskReport,
+      journalInsights,
+      conditionalRule,
       stressTest,
       backtestResult,
       modelUsed: modelName
@@ -875,7 +1111,7 @@ Your goals:
     }
 
     const activeModels = this._getActiveModels();
-    const requestBody = this._buildRequestBody(message, history, currentAppState);
+    const requestBody = this._buildRequestBody(message, history, currentAppState, userId);
 
     for (const modelName of activeModels) {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -953,7 +1189,7 @@ Your goals:
     }
 
     const activeModels = this._getActiveModels();
-    const requestBody = this._buildRequestBody(message, history, currentAppState);
+    const requestBody = this._buildRequestBody(message, history, currentAppState, userId);
 
     for (const modelName of activeModels) {
       try {

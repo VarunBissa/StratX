@@ -216,8 +216,163 @@ class AiCopilotClient {
       this._attachComparisonCard(bubble, payload.strategyComparison);
     }
     if (payload.positionAdjustment) this._attachAdjustmentCard(bubble, payload.positionAdjustment);
+    if (payload.portfolioRiskReport) this._attachPortfolioRiskCard(bubble, payload.portfolioRiskReport);
+    if (payload.journalInsights) this._attachJournalInsightsCard(bubble, payload.journalInsights);
+    if (payload.conditionalRule) this._attachConditionalRuleCard(bubble, payload.conditionalRule);
     if (payload.stressTest) this._attachStressTestCard(bubble, payload.stressTest);
     if (payload.backtestResult) this._attachBacktestCard(bubble, payload.backtestResult);
+  }
+
+  _attachPortfolioRiskCard(bubble, rpt) {
+    if (!rpt) return;
+    const card = document.createElement('div');
+    card.className = 'ai-rich-card';
+    const scoreClass = rpt.healthScore >= 80 ? 'text-success' : (rpt.healthScore >= 55 ? 'text-warning' : 'text-danger');
+    const issuesHtml = (rpt.issues || []).length > 0
+      ? rpt.issues.map(iss => `
+          <div class="conseq-warn conseq-warn-${String(iss.severity || 'INFO').toLowerCase()}" style="margin-bottom:6px;">
+            <strong>[${iss.severity}] ${iss.title}</strong><br>
+            <span style="font-size:11px;">${iss.detail}</span>
+          </div>
+        `).join('')
+      : '<div class="conseq-warn conseq-warn-info">All open positions are within configured risk thresholds.</div>';
+
+    const bundle = rpt.repairBundle;
+    card.innerHTML = `
+      <div class="proposal-header">
+        <strong>Portfolio Risk Doctor</strong>
+        <span class="pop-badge ${scoreClass}">Health: ${rpt.healthScore}/100</span>
+      </div>
+      <div style="font-size:11px; color:var(--text-secondary); margin-bottom:8px;">
+        Net Delta: <strong>${rpt.portfolioGreeks?.netDelta ?? 0}</strong> | Theta: <strong>₹${rpt.portfolioGreeks?.netTheta ?? 0}/d</strong> | Margin Used: <strong>${rpt.marginUtilizationPct ?? 0}%</strong>
+      </div>
+      ${issuesHtml}
+      ${bundle ? `
+        <div class="proposal-actions" style="margin-top:8px;">
+          <button type="button" class="btn-proposal-exec">Preview Consequences &amp; Apply Repair</button>
+        </div>
+      ` : ''}
+    `;
+    bubble.appendChild(card);
+
+    const btnRepair = card.querySelector('.btn-proposal-exec');
+    if (btnRepair && bundle && window.app) {
+      btnRepair.addEventListener('click', async () => {
+        const simPayload = {
+          actionType: 'portfolio_repair',
+          symbol: bundle.symbol || rpt.primarySymbol || 'NIFTY',
+          spotPrice: rpt.spotPrice,
+          lotSize: rpt.lotSize,
+          legs: bundle.legs || [],
+          defaultSlPercent: bundle.recommendedRisk?.slPercent,
+          defaultTargetPercent: bundle.recommendedRisk?.targetPercent
+        };
+        await window.app.showConsequencePreview(simPayload, async () => {
+          btnRepair.disabled = true;
+          if (Array.isArray(bundle.legs) && bundle.legs.length > 0 && window.app.paperTrading) {
+            await StratXAuth.authFetch('/api/paper/order/basket', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                legs: bundle.legs,
+                meta: {
+                  symbol: simPayload.symbol,
+                  lotSize: simPayload.lotSize,
+                  spotPrice: simPayload.spotPrice,
+                  strategyName: 'AI Portfolio Risk Repair'
+                }
+              })
+            });
+          }
+          if (Array.isArray(bundle.positionsToProtect) && bundle.positionsToProtect.length > 0) {
+            for (const pos of bundle.positionsToProtect) {
+              await StratXAuth.authFetch(`/api/paper/positions/${encodeURIComponent(pos.id)}/risk-config`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  slPercent: bundle.recommendedRisk?.slPercent || 30,
+                  targetPercent: bundle.recommendedRisk?.targetPercent || 50
+                })
+              });
+            }
+          }
+          await window.app.paperTrading?.refreshAll();
+          window.app.showToast('Portfolio Risk Doctor repair applied', 'success');
+          btnRepair.textContent = 'Repair Applied ✓';
+        }, 'Consequences: Apply Portfolio Risk Repair');
+      });
+    }
+  }
+
+  _attachJournalInsightsCard(bubble, ins) {
+    if (!ins || ins.totalTrades === 0) return;
+    const card = document.createElement('div');
+    card.className = 'ai-rich-card';
+    const patternsHtml = (ins.mistakePatterns || []).map(p => `<li style="margin-bottom:4px;">${p}</li>`).join('');
+    card.innerHTML = `
+      <div class="proposal-header">
+        <strong>Trading Journal Coach (${ins.totalTrades} Trades)</strong>
+        <span class="pop-badge">PF: ${ins.profitFactor}</span>
+      </div>
+      <div style="font-size:11px; margin-bottom:6px;">
+        Win Rate: <strong>${ins.summary?.winRate ?? 0}%</strong> | Avg Win: <strong class="text-success">₹${(ins.avgWin || 0).toLocaleString('en-IN')}</strong> | Avg Loss: <strong class="text-danger">₹${(ins.avgLoss || 0).toLocaleString('en-IN')}</strong>
+      </div>
+      ${patternsHtml ? `<ul style="font-size:11px; padding-left:16px; margin:4px 0 0;">${patternsHtml}</ul>` : ''}
+    `;
+    bubble.appendChild(card);
+  }
+
+  _attachConditionalRuleCard(bubble, rule) {
+    if (!rule) return;
+    const card = document.createElement('div');
+    card.className = 'ai-rich-card';
+    card.innerHTML = `
+      <div class="proposal-header">
+        <strong>Conditional Rule: ${rule.symbol}</strong>
+        <span class="pop-badge">${rule.type}</span>
+      </div>
+      <div style="font-size:12px; margin-bottom:8px;">
+        Trigger Threshold: <strong>${rule.value}</strong><br>
+        <span style="font-size:11px; color:var(--text-secondary);">${rule.note}</span>
+      </div>
+      <label style="display:flex; align-items:center; gap:6px; font-size:11px; margin-bottom:8px; cursor:pointer;">
+        <input type="checkbox" class="chk-rule-autoexec" ${rule.autoExecute ? 'checked' : ''}>
+        <span>Auto-execute paper square-off on trigger (otherwise notify + 1-click confirm)</span>
+      </label>
+      <div class="proposal-actions">
+        <button type="button" class="btn-proposal-exec">Activate Rule</button>
+      </div>
+    `;
+    bubble.appendChild(card);
+
+    const btnActivate = card.querySelector('.btn-proposal-exec');
+    const chkAuto = card.querySelector('.chk-rule-autoexec');
+    if (btnActivate) {
+      btnActivate.addEventListener('click', async () => {
+        btnActivate.disabled = true;
+        try {
+          const res = await StratXAuth.authFetch('/api/alerts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              symbol: rule.symbol,
+              type: rule.type,
+              value: rule.value,
+              deltaThreshold: rule.deltaThreshold,
+              autoExecute: Boolean(chkAuto?.checked),
+              note: rule.note
+            })
+          });
+          if (!res.ok) throw new Error('Failed to create rule');
+          await window.app?.alertManager?.fetchAlerts?.();
+          window.app?.showToast('Conditional rule activated', 'success');
+          btnActivate.textContent = 'Activated ✓';
+        } catch (err) {
+          window.app?.showToast(err.message, 'error');
+          btnActivate.disabled = false;
+        }
+      });
+    }
   }
 
   _attachComparisonCard(bubble, items) {
@@ -284,9 +439,19 @@ class AiCopilotClient {
       btnExec.addEventListener('click', async () => {
         const sel = items[selectedIdx];
         if (sel && window.app?.executeProposedStrategy) {
-          btnExec.disabled = true;
-          await window.app.executeProposedStrategy(sel.legs, sel.marketAnalysis?.symbol);
-          btnExec.textContent = 'Executed ✓';
+          const sym = sel.marketAnalysis?.symbol || window.app.currentUnderlying;
+          await window.app.showConsequencePreview({
+            actionType: 'basket_trade',
+            symbol: sym,
+            spotPrice: sel.marketAnalysis?.spotPrice || window.app.spotPrice,
+            lotSize: sel.marketAnalysis?.lotSize || window.app.lotSize,
+            legs: sel.legs
+          }, async () => {
+            btnExec.disabled = true;
+            await window.app.loadProposedStrategy(sel.legs, sym);
+            await window.app.paperTrading?.executeCurrentBasket(true);
+            btnExec.textContent = 'Executed ✓';
+          }, `Consequences: Execute ${sel.strategyName || 'Strategy'}`);
         }
       });
     }
@@ -333,17 +498,29 @@ class AiCopilotClient {
     if (btnRoll) {
       btnRoll.addEventListener('click', async () => {
         if (window.app?.executeAgentAction) {
-          btnRoll.disabled = true;
-          await window.app.executeAgentAction({
-            name: 'roll_position',
-            parameters: {
-              strike: adj.position.strike,
-              optionType: adj.position.optionType,
-              targetStrike: adj.targetStrike,
-              targetExpiry: adj.targetExpiry
+          await window.app.showConsequencePreview({
+            actionType: 'roll_position',
+            symbol: adj.symbol || window.app.currentUnderlying,
+            spotPrice: window.app.spotPrice,
+            lotSize: window.app.lotSize,
+            positionId: adj.position?.id,
+            rollTarget: {
+              strike: adj.targetStrike,
+              expiry: adj.targetExpiry
             }
-          });
-          btnRoll.textContent = 'Rolled ✓';
+          }, async () => {
+            btnRoll.disabled = true;
+            await window.app.executeAgentAction({
+              name: 'roll_position',
+              parameters: {
+                strike: adj.position.strike,
+                optionType: adj.position.optionType,
+                targetStrike: adj.targetStrike,
+                targetExpiry: adj.targetExpiry
+              }
+            });
+            btnRoll.textContent = 'Rolled ✓';
+          }, `Consequences: Roll ${adj.position.strike} ${adj.position.optionType} → ${adj.targetStrike}`);
         }
       });
     }
@@ -496,10 +673,19 @@ class AiCopilotClient {
     }
     if (btnExec) {
       btnExec.addEventListener('click', async () => {
-        if (window.app?.executeProposedStrategy) {
-          btnExec.disabled = true;
-          await window.app.executeProposedStrategy(legs, m.symbol);
-          btnExec.textContent = 'Executed Paper Trade ✓';
+        if (window.app?.showConsequencePreview) {
+          await window.app.showConsequencePreview({
+            actionType: 'basket_trade',
+            symbol: m.symbol || window.app.currentUnderlying,
+            spotPrice: m.spotPrice || window.app.spotPrice,
+            lotSize: m.lotSize || window.app.lotSize,
+            legs
+          }, async () => {
+            btnExec.disabled = true;
+            await window.app.loadProposedStrategy(legs, m.symbol);
+            await window.app.paperTrading?.executeCurrentBasket(true);
+            btnExec.textContent = 'Executed Paper Trade ✓';
+          }, `Consequences: Execute ${proposal.strategyName || 'Strategy'}`);
         }
       });
     }

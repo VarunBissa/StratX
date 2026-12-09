@@ -38,12 +38,13 @@ class AlertService {
     return this.readAlerts(userId);
   }
 
-  createAlert(userId, { symbol = 'NIFTY', type, value, sendEmail = false, note = '' } = {}) {
+  createAlert(userId, { symbol = 'NIFTY', type, value, deltaThreshold = null, autoAction = 'NOTIFY_CONFIRM', autoExecute = false, sendEmail = false, note = '' } = {}) {
     const validTypes = [
       'SPOT_CROSS_ABOVE', 'SPOT_CROSS_BELOW',
       'MTM_LOSS_EXCEEDS', 'MTM_PROFIT_EXCEEDS',
       'PCR_ABOVE', 'PCR_BELOW',
-      'IV_ABOVE', 'IV_BELOW'
+      'IV_ABOVE', 'IV_BELOW',
+      'PORTFOLIO_TARGET', 'PORTFOLIO_SL', 'SPOT_AND_DELTA'
     ];
     if (!validTypes.includes(type)) {
       throw new Error('Invalid alert type');
@@ -59,8 +60,11 @@ class AlertService {
       symbol: String(symbol).toUpperCase(),
       type,
       value: numVal,
+      deltaThreshold: deltaThreshold !== null && deltaThreshold !== undefined ? Number(deltaThreshold) : null,
+      autoAction: String(autoAction || 'NOTIFY_CONFIRM'),
+      autoExecute: Boolean(autoExecute),
       sendEmail: Boolean(sendEmail),
-      note: String(note || '').slice(0, 120),
+      note: String(note || '').slice(0, 160),
       active: true,
       triggeredAt: null,
       createdAt: new Date().toISOString()
@@ -77,7 +81,7 @@ class AlertService {
     return { deleted: alerts.length !== filtered.length, alerts: filtered };
   }
 
-  checkAlerts(userId, { symbol = 'NIFTY', spotPrice = 0, positions = [], pcr = 1, atmIv = 14.5, userEmail = null } = {}) {
+  checkAlerts(userId, { symbol = 'NIFTY', spotPrice = 0, positions = [], pcr = 1, atmIv = 14.5, netDelta = null, userEmail = null } = {}) {
     const alerts = this.readAlerts(userId);
     const active = alerts.filter(a => a.active);
     if (active.length === 0) return [];
@@ -96,12 +100,23 @@ class AlertService {
       switch (a.type) {
         case 'SPOT_CROSS_ABOVE': hit = spotPrice > 0 && spotPrice >= a.value; actual = spotPrice; break;
         case 'SPOT_CROSS_BELOW': hit = spotPrice > 0 && spotPrice <= a.value; actual = spotPrice; break;
-        case 'MTM_PROFIT_EXCEEDS': hit = totalMtm >= a.value; actual = totalMtm; break;
-        case 'MTM_LOSS_EXCEEDS': hit = totalMtm <= -Math.abs(a.value); actual = totalMtm; break;
+        case 'MTM_PROFIT_EXCEEDS':
+        case 'PORTFOLIO_TARGET':
+          hit = totalMtm >= a.value; actual = totalMtm; break;
+        case 'MTM_LOSS_EXCEEDS':
+        case 'PORTFOLIO_SL':
+          hit = totalMtm <= -Math.abs(a.value); actual = totalMtm; break;
         case 'PCR_ABOVE': hit = pcr >= a.value; actual = pcr; break;
         case 'PCR_BELOW': hit = pcr <= a.value; actual = pcr; break;
         case 'IV_ABOVE': hit = atmIv >= a.value; actual = atmIv; break;
         case 'IV_BELOW': hit = atmIv <= a.value; actual = atmIv; break;
+        case 'SPOT_AND_DELTA': {
+          const spotOk = spotPrice > 0 && spotPrice >= a.value;
+          const deltaOk = a.deltaThreshold === null || (netDelta !== null && Math.abs(Number(netDelta)) >= Math.abs(a.deltaThreshold));
+          hit = spotOk && deltaOk;
+          actual = spotPrice;
+          break;
+        }
       }
 
       if (hit) {

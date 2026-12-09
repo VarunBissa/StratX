@@ -430,6 +430,26 @@ app.post('/api/ai/review-ledger', requireAuth, async (req, res) => {
   }
 });
 
+// Pre-Execution Consequence & Impact Simulator (Dry-Run Only)
+app.post('/api/ai/simulate-consequences', requireAuth, async (req, res) => {
+  try {
+    const result = paperTradeService.simulateExecutionConsequences(req.user.id, req.body || {});
+    res.json(result);
+  } catch (error) {
+    console.error('Error simulating execution consequences:', error);
+    res.status(400).json({ error: error.message || 'Failed to simulate execution consequences' });
+  }
+});
+
+// Post-Trade Journal & Mistake Pattern Analytics
+app.get('/api/paper/journal-insights', requireAuth, (req, res) => {
+  try {
+    res.json(paperTradeService.getJournalInsights(req.user.id));
+  } catch (error) {
+    res.status(500).json({ error: error.message || 'Failed to compute journal insights' });
+  }
+});
+
 // -------------------------------------------------------------
 // Paper Trading Endpoints (Strictly Per-User Virtual Capital)
 // -------------------------------------------------------------

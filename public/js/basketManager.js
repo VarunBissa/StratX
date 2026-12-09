@@ -136,14 +136,24 @@ class BasketManager {
     }
   }
 
-  loadBasketById(id) {
+  async loadBasketById(id) {
     const basket = this.baskets.find(b => b.id === id);
     if (!basket) return false;
 
-    if (basket.underlying && basket.underlying !== this.app.currentUnderlying) {
-      this.app.currentUnderlying = basket.underlying;
-      const sel = document.getElementById('underlyingSelect');
-      if (sel) sel.value = basket.underlying;
+    const targetSym = basket.underlying ? basket.underlying.toUpperCase() : this.app.currentUnderlying;
+    const sel = document.getElementById('underlyingSelect');
+    if (targetSym !== this.app.currentUnderlying || (sel && sel.value !== targetSym)) {
+      if (typeof this.app.setAnalyzerContext === 'function') {
+        await this.app.setAnalyzerContext(targetSym, {
+          expiry: basket.legs?.[0]?.expiry || '',
+          reloadChain: true,
+          reconnectStream: true,
+          skipRecalculate: true
+        });
+      } else {
+        this.app.currentUnderlying = targetSym;
+        if (sel) sel.value = targetSym;
+      }
     }
 
     this.app.legs = basket.legs.map((l, idx) => ({

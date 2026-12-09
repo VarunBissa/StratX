@@ -952,6 +952,42 @@
             <span class="field-hint">Strictly virtual paper trading against live/simulated market prices. No real currency or broker orders are used.</span>
           </fieldset>
 
+          <fieldset class="settings-fieldset">
+            <legend>AI Risk Doctor &amp; Consequence Preview</legend>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="cfgRiskDeltaRatio">Delta Threshold (× Lot Size)</label>
+                <input type="number" id="cfgRiskDeltaRatio" step="0.05" min="0.1" max="2" placeholder="0.35" class="styled-input">
+              </div>
+              <div class="form-group">
+                <label for="cfgRiskGammaDte">Gamma / Pin DTE Warning</label>
+                <input type="number" id="cfgRiskGammaDte" step="1" min="0" max="14" placeholder="2" class="styled-input">
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="cfgRiskDefaultSl">Recommended SL (%)</label>
+                <input type="number" id="cfgRiskDefaultSl" step="5" min="5" max="100" placeholder="30" class="styled-input">
+              </div>
+              <div class="form-group">
+                <label for="cfgRiskDefaultTarget">Recommended Target (%)</label>
+                <input type="number" id="cfgRiskDefaultTarget" step="5" min="5" max="200" placeholder="50" class="styled-input">
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="cfgRiskMaxUtil">Max Margin Utilization (%)</label>
+                <input type="number" id="cfgRiskMaxUtil" step="5" min="10" max="95" placeholder="60" class="styled-input">
+              </div>
+              <div class="form-group" style="justify-content:center;">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-top:16px;">
+                  <input type="checkbox" id="cfgSkipManualPreview">
+                  <span>Skip preview for manual 1-click trades</span>
+                </label>
+              </div>
+            </div>
+          </fieldset>
+
           <div class="modal-footer">
             <button type="button" class="btn-secondary" id="btnCancelSettings">Close</button>
             <button type="submit" class="btn-primary" id="btnSaveSettings">Save & Test Connection</button>
@@ -1122,6 +1158,23 @@
           <button type="button" class="btn-secondary" id="btnCancelRoll">Cancel</button>
           <button type="button" class="btn-primary" id="btnConfirmRoll">Confirm Roll (Paper)</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pre-Execution Consequence & Impact Preview Modal -->
+  <div class="modal-overlay" id="consequencePreviewModal">
+    <div class="modal-dialog modal-lg" style="max-width:680px;">
+      <div class="modal-header">
+        <div class="modal-title" id="consequenceModalTitle">Pre-Execution Consequence &amp; Impact Preview <span class="paper-pill">DRY RUN</span></div>
+        <button class="btn-icon-sm" id="btnCloseConsequenceModal">&times;</button>
+      </div>
+      <div class="modal-body" id="consequenceModalBody">
+        <p class="modal-intro">Calculating margin, charges, Greeks, and stress-test consequences...</p>
+      </div>
+      <div class="modal-footer" style="padding:12px 20px; border-top:1px solid var(--border-color); display:flex; justify-content:flex-end; gap:10px;">
+        <button type="button" class="btn-secondary" id="btnCancelConsequence">Cancel</button>
+        <button type="button" class="btn-primary" id="btnConfirmConsequence">Confirm &amp; Execute</button>
       </div>
     </div>
   </div>

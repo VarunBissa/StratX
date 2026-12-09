@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const GreeksEngine = require('../public/js/greeks');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const USERS_DATA_DIR = path.join(DATA_DIR, 'users');
@@ -817,6 +818,366 @@ class PaperTradeService {
     const filtered = baskets.filter(b => b.id !== id);
     this.writeJson(files.baskets, filtered);
     return { deleted: baskets.length !== filtered.length, baskets: filtered };
+  }
+
+  // -------------------------------------------------------------
+  // Pre-Execution Consequence & Impact Simulator (Dry-Run Only)
+  // -------------------------------------------------------------
+  simulateExecutionConsequences(userId, payload = {}) {
+    const {
+      actionType = 'basket_trade',
+      symbol = 'NIFTY',
+      spotPrice = 24350,
+      lotSize = 75,
+      legs = [],
+      positionId = null,
+      rollTarget = null,
+      riskConfig = null,
+      squareOffAll = false,
+      defaultSlPercent = null,
+      defaultTargetPercent = null
+    } = payload;
+
+    const sym = String(symbol || 'NIFTY').toUpperCase();
+    const spot = Number(spotPrice) || 24350;
+    const lot = Math.max(1, parseInt(lotSize, 10) || 75);
+    const status = this.getStatus(userId);
+    const allPositions = this.getPositions(userId);
+
+    const computeDte = (expStr) => {
+      const ms = this.parseExpiryCutoffMs(expStr);
+      if (!ms) return 7;
+      return Math.max(1, Math.ceil((ms - Date.now()) / (1000 * 60 * 60 * 24)));
+    };
+
+    const toEvalLeg = (p) => ({
+      action: p.action,
+      optionType: p.optionType,
+      strike: Number(p.strike),
+      lots: Number(p.lots) || 1,
+      price: Number(p.ltp ?? p.entryPrice ?? p.price) || 0,
+      iv: Number(p.iv) || 14.5,
+      daysToExpiry: Number(p.daysToExpiry) || computeDte(p.expiry)
+    });
+
+    const symbolPositions = allPositions.filter(p => String(p.symbol || '').toUpperCase() === sym);
+    const beforeLegs = symbolPositions.map(toEvalLeg);
+    const beforeEval = beforeLegs.length > 0
+      ? GreeksEngine.evaluateStrategy(beforeLegs, spot, lot, 0, 0)
+      : { maxProfit: 0, maxLoss: 0, pop: 0, riskRewardRatio: '--', breakevens: [], netDelta: 0, netGamma: 0, netTheta: 0, netVega: 0, netPremium: 0 };
+
+    let survivingPositions = [...symbolPositions];
+    let addedLegs = [];
+    let closedPositions = [];
+    let realizedPnlOnClose = 0;
+    let estimatedMarginRequired = 0;
+    let marginReleased = 0;
+    let totalCharges = 0;
+    let chargeBreakdown = { brokerage: 0, stt: 0, txnCharges: 0, sebiCharges: 0, stampDuty: 0, gst: 0, totalCharges: 0 };
+    let netCashflow = 0;
+
+    const addCharges = (c) => {
+      chargeBreakdown.brokerage += c.brokerage || 0;
+      chargeBreakdown.stt += c.stt || 0;
+      chargeBreakdown.txnCharges += c.txnCharges || 0;
+      chargeBreakdown.sebiCharges += c.sebiCharges || 0;
+      chargeBreakdown.stampDuty += c.stampDuty || 0;
+      chargeBreakdown.gst += c.gst || 0;
+      chargeBreakdown.totalCharges += c.totalCharges || 0;
+      totalCharges += c.totalCharges || 0;
+    };
+
+    if (actionType === 'square_off') {
+      const targets = squareOffAll
+        ? allPositions
+        : allPositions.filter(p => p.id === positionId);
+      closedPositions = targets;
+      survivingPositions = symbolPositions.filter(p => !targets.some(t => t.id === p.id));
+      for (const p of targets) {
+        const mult = p.action === 'BUY' ? 1 : -1;
+        const exitPx = Number(p.ltp ?? p.entryPrice) || 0;
+        const grossPnl = (exitPx - Number(p.entryPrice)) * mult * p.qty;
+        const ch = this.estimateCharges(p.action, p.optionType, p.qty, p.entryPrice, exitPx);
+        addCharges(ch);
+        realizedPnlOnClose += Math.round(grossPnl - ch.totalCharges);
+        marginReleased += Number(p.marginBlocked) || 0;
+        netCashflow += Math.round(grossPnl - ch.totalCharges);
+      }
+    } else if (actionType === 'roll_position') {
+      const targetPos = allPositions.find(p => p.id === positionId);
+      if (targetPos) {
+        closedPositions = [targetPos];
+        survivingPositions = symbolPositions.filter(p => p.id !== targetPos.id);
+        const mult = targetPos.action === 'BUY' ? 1 : -1;
+        const exitPx = Number(targetPos.ltp ?? targetPos.entryPrice) || 0;
+        const grossPnl = (exitPx - Number(targetPos.entryPrice)) * mult * targetPos.qty;
+        const closeCh = this.estimateCharges(targetPos.action, targetPos.optionType, targetPos.qty, targetPos.entryPrice, exitPx);
+        addCharges(closeCh);
+        realizedPnlOnClose = Math.round(grossPnl - closeCh.totalCharges);
+        marginReleased = Number(targetPos.marginBlocked) || 0;
+
+        const newPrice = Number(rollTarget?.price) || exitPx;
+        const newLeg = {
+          action: targetPos.action,
+          optionType: targetPos.optionType,
+          strike: Number(rollTarget?.strike ?? targetPos.strike),
+          expiry: rollTarget?.expiry || targetPos.expiry,
+          lots: Number(targetPos.lots) || 1,
+          price: newPrice,
+          iv: Number(rollTarget?.iv ?? targetPos.iv) || 14.5,
+          daysToExpiry: computeDte(rollTarget?.expiry || targetPos.expiry)
+        };
+        addedLegs = [newLeg];
+        const openCh = this.estimateCharges(newLeg.action, newLeg.optionType, targetPos.qty, newPrice, null);
+        addCharges(openCh);
+        estimatedMarginRequired = this.calculateOrderMargin({ ...newLeg, lotSize: lot, spotPrice: spot }, false);
+        netCashflow = Math.round((newLeg.action === 'BUY' ? -1 : 1) * newPrice * targetPos.qty + realizedPnlOnClose - openCh.totalCharges);
+      }
+    } else if (actionType === 'set_position_risk') {
+      // Risk rule updates do not change margin or legs; compute exact rupee triggers
+      survivingPositions = [...symbolPositions];
+    } else {
+      // basket_trade or portfolio_repair
+      addedLegs = (Array.isArray(legs) ? legs : []).map(l => ({
+        action: String(l.action || 'BUY').toUpperCase(),
+        optionType: String(l.optionType || 'CE').toUpperCase(),
+        strike: Number(l.strike),
+        expiry: l.expiry || '',
+        lots: Math.max(1, parseInt(l.lots, 10) || 1),
+        price: Number(l.price) || 0,
+        iv: Number(l.iv) || 14.5,
+        daysToExpiry: Number(l.daysToExpiry) || computeDte(l.expiry)
+      }));
+
+      for (const l of addedLegs) {
+        const qty = l.lots * lot;
+        addCharges(this.estimateCharges(l.action, l.optionType, qty, l.price, null));
+        netCashflow += (l.action === 'BUY' ? -1 : 1) * l.price * qty;
+      }
+      estimatedMarginRequired = addedLegs.length > 0
+        ? this.calculateBasketMargin(addedLegs, lot, spot)
+        : 0;
+    }
+
+    const afterLegs = [
+      ...survivingPositions.map(toEvalLeg),
+      ...addedLegs
+    ];
+
+    const afterEval = afterLegs.length > 0
+      ? GreeksEngine.evaluateStrategy(afterLegs, spot, lot, 0, 0)
+      : { maxProfit: 0, maxLoss: 0, pop: 0, riskRewardRatio: '--', breakevens: [], netDelta: 0, netGamma: 0, netTheta: 0, netVega: 0, netPremium: 0 };
+
+    const marginDelta = Math.round(estimatedMarginRequired - marginReleased);
+    const postTradeUsedMargin = Math.max(0, Math.round(status.usedMargin + marginDelta));
+    const postTradeAvailableFund = Math.round(status.totalFund + realizedPnlOnClose - postTradeUsedMargin);
+    const capitalUtilizationPct = status.totalFund > 0
+      ? parseFloat(((postTradeUsedMargin / status.totalFund) * 100).toFixed(1))
+      : 0;
+    const marginSufficient = marginDelta <= 0 || postTradeAvailableFund >= 0;
+
+    // Stress scenarios on AFTER portfolio (P&L change relative to current spot & IV)
+    const calcPortfolioValueAt = (testSpot, daysPassed = 0, ivBump = 0) => {
+      return afterLegs.reduce((sum, l) => {
+        const qty = (l.lots || 1) * lot;
+        const mult = l.action === 'BUY' ? 1 : -1;
+        const remDays = Math.max(0, (l.daysToExpiry || 7) - daysPassed);
+        const sigma = Math.max(0.05, ((l.iv || 14.5) + ivBump) / 100);
+        const px = remDays === 0
+          ? (l.optionType === 'CE' ? Math.max(0, testSpot - l.strike) : Math.max(0, l.strike - testSpot))
+          : GreeksEngine.blackScholesPrice(testSpot, l.strike, remDays / 365, GreeksEngine.RISK_FREE_RATE, sigma, l.optionType);
+        return sum + (px - l.price) * mult * qty;
+      }, 0);
+    };
+
+    const stressScenarios = afterLegs.length > 0 ? [
+      { label: 'Spot -3%', spot: Math.round(spot * 0.97), pnl: Math.round(calcPortfolioValueAt(spot * 0.97, 0, 0)) },
+      { label: 'Spot -1.5%', spot: Math.round(spot * 0.985), pnl: Math.round(calcPortfolioValueAt(spot * 0.985, 0, 0)) },
+      { label: 'Current Spot', spot: Math.round(spot), pnl: Math.round(calcPortfolioValueAt(spot, 0, 0)) },
+      { label: 'Spot +1.5%', spot: Math.round(spot * 1.015), pnl: Math.round(calcPortfolioValueAt(spot * 1.015, 0, 0)) },
+      { label: 'Spot +3%', spot: Math.round(spot * 1.03), pnl: Math.round(calcPortfolioValueAt(spot * 1.03, 0, 0)) },
+      { label: 'IV Spike +5%', spot: Math.round(spot), pnl: Math.round(calcPortfolioValueAt(spot, 0, 5)) }
+    ] : [];
+
+    // Consequences & Risk Warnings
+    const warnings = [];
+    if (!marginSufficient) {
+      warnings.push({
+        severity: 'HIGH',
+        code: 'INSUFFICIENT_MARGIN',
+        message: `Insufficient margin: requires ₹${marginDelta.toLocaleString('en-IN')}, available ₹${status.availableFund.toLocaleString('en-IN')}.`
+      });
+    }
+    const shortCeQty = afterLegs.filter(l => l.action === 'SELL' && l.optionType === 'CE').reduce((s, l) => s + l.lots, 0);
+    const buyCeQty = afterLegs.filter(l => l.action === 'BUY' && l.optionType === 'CE').reduce((s, l) => s + l.lots, 0);
+    const shortPeQty = afterLegs.filter(l => l.action === 'SELL' && l.optionType === 'PE').reduce((s, l) => s + l.lots, 0);
+    const buyPeQty = afterLegs.filter(l => l.action === 'BUY' && l.optionType === 'PE').reduce((s, l) => s + l.lots, 0);
+    if (shortCeQty > buyCeQty || shortPeQty > buyPeQty) {
+      warnings.push({
+        severity: 'HIGH',
+        code: 'NAKED_SHORT',
+        message: 'Naked short option exposure detected in post-trade portfolio — uncapped tail risk if spot moves sharply.'
+      });
+    }
+    const nearExpiryShort = afterLegs.find(l => l.action === 'SELL' && (l.daysToExpiry || 7) <= 2 && Math.abs(spot - l.strike) / spot <= 0.015);
+    if (nearExpiryShort) {
+      warnings.push({
+        severity: 'MEDIUM',
+        code: 'GAMMA_PIN_RISK',
+        message: `High Gamma/Pin risk: short ${nearExpiryShort.strike} ${nearExpiryShort.optionType} is within 1.5% of spot with ≤2 DTE.`
+      });
+    }
+    if (capitalUtilizationPct > 40) {
+      warnings.push({
+        severity: 'MEDIUM',
+        code: 'HIGH_UTILIZATION',
+        message: `Post-trade margin utilization reaches ${capitalUtilizationPct}% of total virtual capital.`
+      });
+    }
+    if ((actionType === 'basket_trade' || actionType === 'roll_position') && !defaultSlPercent && !riskConfig?.slPercent) {
+      warnings.push({
+        severity: 'INFO',
+        code: 'NO_SL_ATTACHED',
+        message: 'No automatic Stop-Loss attached. Consider enabling recommended SL (30%) / Target (50%) rules.'
+      });
+    }
+
+    return {
+      actionType,
+      symbol: sym,
+      spotPrice: spot,
+      lotSize: lot,
+      legsAdded: addedLegs,
+      positionsClosed: closedPositions.map(p => ({
+        id: p.id,
+        symbol: p.symbol,
+        strike: p.strike,
+        optionType: p.optionType,
+        action: p.action,
+        lots: p.lots,
+        entryPrice: p.entryPrice,
+        ltp: p.ltp
+      })),
+      riskConfigApplied: riskConfig || (defaultSlPercent || defaultTargetPercent ? { slPercent: defaultSlPercent, targetPercent: defaultTargetPercent } : null),
+      capital: {
+        currentAvailableFund: status.availableFund,
+        currentUsedMargin: status.usedMargin,
+        estimatedMarginRequired,
+        marginReleased,
+        marginDelta,
+        postTradeUsedMargin,
+        postTradeAvailableFund,
+        capitalUtilizationPct,
+        marginSufficient,
+        realizedPnlOnClose,
+        netCashflow: Math.round(netCashflow),
+        charges: chargeBreakdown
+      },
+      before: {
+        netDelta: beforeEval.netDelta,
+        netGamma: beforeEval.netGamma,
+        netTheta: beforeEval.netTheta,
+        netVega: beforeEval.netVega,
+        maxProfit: beforeEval.maxProfit,
+        maxLoss: beforeEval.maxLoss,
+        pop: beforeEval.pop,
+        riskRewardRatio: beforeEval.riskRewardRatio,
+        breakevens: beforeEval.breakevens
+      },
+      after: {
+        netDelta: afterEval.netDelta,
+        netGamma: afterEval.netGamma,
+        netTheta: afterEval.netTheta,
+        netVega: afterEval.netVega,
+        maxProfit: afterEval.maxProfit,
+        maxLoss: afterEval.maxLoss,
+        pop: afterEval.pop,
+        riskRewardRatio: afterEval.riskRewardRatio,
+        breakevens: afterEval.breakevens
+      },
+      stressScenarios,
+      warnings
+    };
+  }
+
+  // -------------------------------------------------------------
+  // Post-Trade Journal & Mistake Pattern Analytics
+  // -------------------------------------------------------------
+  getJournalInsights(userId) {
+    const ledger = this.getLedger(userId);
+    const trades = ledger.trades || [];
+    if (trades.length === 0) {
+      return {
+        totalTrades: 0,
+        summary: ledger.summary,
+        byStrategy: [],
+        byAction: [],
+        bySymbol: [],
+        mistakePatterns: [],
+        coachNote: 'No closed paper trades yet. Execute and close paper trades to unlock behavioral analytics.'
+      };
+    }
+
+    const groupBy = (arr, keyFn) => {
+      const map = new Map();
+      arr.forEach(t => {
+        const key = keyFn(t);
+        if (!map.has(key)) map.set(key, { key, trades: 0, wins: 0, losses: 0, netPnl: 0, grossWin: 0, grossLoss: 0 });
+        const g = map.get(key);
+        g.trades += 1;
+        const pnl = Number(t.netPnl ?? t.pnl) || 0;
+        g.netPnl += pnl;
+        if (pnl >= 0) { g.wins += 1; g.grossWin += pnl; }
+        else { g.losses += 1; g.grossLoss += Math.abs(pnl); }
+      });
+      return Array.from(map.values()).map(g => ({
+        ...g,
+        netPnl: Math.round(g.netPnl),
+        winRate: g.trades > 0 ? Math.round((g.wins / g.trades) * 100) : 0,
+        expectancy: g.trades > 0 ? Math.round(g.netPnl / g.trades) : 0
+      })).sort((a, b) => b.trades - a.trades);
+    };
+
+    const byStrategy = groupBy(trades, t => t.strategyName || 'Manual Trade');
+    const byAction = groupBy(trades, t => t.action || 'BUY');
+    const bySymbol = groupBy(trades, t => t.symbol || 'NIFTY');
+
+    const wins = trades.filter(t => (t.netPnl ?? t.pnl) >= 0);
+    const losses = trades.filter(t => (t.netPnl ?? t.pnl) < 0);
+    const avgWin = wins.length > 0 ? Math.round(wins.reduce((s, t) => s + (t.netPnl ?? t.pnl), 0) / wins.length) : 0;
+    const avgLoss = losses.length > 0 ? Math.round(Math.abs(losses.reduce((s, t) => s + (t.netPnl ?? t.pnl), 0)) / losses.length) : 0;
+    const grossProfit = wins.reduce((s, t) => s + (t.netPnl ?? t.pnl), 0);
+    const grossLoss = Math.abs(losses.reduce((s, t) => s + (t.netPnl ?? t.pnl), 0));
+    const profitFactor = grossLoss > 0 ? parseFloat((grossProfit / grossLoss).toFixed(2)) : (grossProfit > 0 ? 99 : 0);
+
+    const mistakePatterns = [];
+    if (avgLoss > avgWin * 1.4 && losses.length >= 2) {
+      mistakePatterns.push(`Average loss (₹${avgLoss.toLocaleString('en-IN')}) is significantly larger than average win (₹${avgWin.toLocaleString('en-IN')}) — tighten Stop-Loss rules.`);
+    }
+    const buyStats = byAction.find(a => a.key === 'BUY');
+    const sellStats = byAction.find(a => a.key === 'SELL');
+    if (buyStats && buyStats.trades >= 3 && buyStats.winRate < 40) {
+      mistakePatterns.push(`Option buying win rate is ${buyStats.winRate}% (${buyStats.trades} trades, Net ₹${buyStats.netPnl.toLocaleString('en-IN')}) — consider defined-risk spreads instead of naked buying.`);
+    }
+    if (sellStats && sellStats.trades >= 3 && sellStats.winRate >= 65) {
+      mistakePatterns.push(`Strongest edge on option selling/credit trades: ${sellStats.winRate}% win rate across ${sellStats.trades} trades.`);
+    }
+    const autoSlExits = trades.filter(t => String(t.exitReason || '').includes('SL')).length;
+    if (losses.length >= 3 && autoSlExits === 0) {
+      mistakePatterns.push('Zero automatic SL exits recorded — consider attaching SL/Target rules at entry.');
+    }
+
+    return {
+      totalTrades: trades.length,
+      summary: ledger.summary,
+      avgWin,
+      avgLoss,
+      profitFactor,
+      byStrategy: byStrategy.slice(0, 6),
+      byAction,
+      bySymbol: bySymbol.slice(0, 6),
+      mistakePatterns
+    };
   }
 }
 
