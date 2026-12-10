@@ -30,7 +30,7 @@ class PaperTradingManager {
     const fundDisplay = document.getElementById('fundDisplay');
 
     if (btnExecBasket) {
-      btnExecBasket.addEventListener('click', () => this.executeCurrentBasket());
+      btnExecBasket.addEventListener('click', () => this.executeCurrentBasket(true));
     }
 
     if (btnAnalyzePos) {
