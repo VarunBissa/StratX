@@ -988,6 +988,47 @@
             </div>
           </fieldset>
 
+          <fieldset class="settings-fieldset" id="adminAddUserFieldset" style="display:none;">
+            <legend>Admin: Add User (No Email Verification)</legend>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="admNewFirstName">First Name</label>
+                <input type="text" id="admNewFirstName" placeholder="e.g. Rahul" class="styled-input">
+              </div>
+              <div class="form-group">
+                <label for="admNewLastName">Last Name</label>
+                <input type="text" id="admNewLastName" placeholder="e.g. Sharma" class="styled-input">
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="admNewUsername">Username *</label>
+                <input type="text" id="admNewUsername" placeholder="e.g. rahul01" class="styled-input">
+              </div>
+              <div class="form-group">
+                <label for="admNewPassword">Password * (min 6 chars)</label>
+                <input type="password" id="admNewPassword" placeholder="Min 6 characters" class="styled-input">
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="admNewEmail">Email (Optional)</label>
+                <input type="email" id="admNewEmail" placeholder="Optional — auto-assigned if blank" class="styled-input">
+              </div>
+              <div class="form-group">
+                <label for="admNewRole">Role</label>
+                <select id="admNewRole" class="styled-select">
+                  <option value="user">User</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </div>
+            </div>
+            <div class="paper-settings-actions" style="margin-top:8px;">
+              <button type="button" id="btnAdminCreateUser" class="btn-secondary">Create User Directly</button>
+            </div>
+            <span class="field-hint">Creates an immediately active, pre-verified user account without sending an email OTP.</span>
+          </fieldset>
+
           <div class="modal-footer">
             <button type="button" class="btn-secondary" id="btnCancelSettings">Close</button>
             <button type="submit" class="btn-primary" id="btnSaveSettings">Save & Test Connection</button>

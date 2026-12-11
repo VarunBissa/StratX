@@ -647,8 +647,20 @@ app.get('/api/paper/ledger', requireAuth, (req, res) => {
 });
 
 // -------------------------------------------------------------
-// Admin Endpoints: View All Registered Users' P&L & Ledgers, Clear Ledgers
+// Admin Endpoints: View All Registered Users' P&L & Ledgers, Create User, Clear Ledgers
 // -------------------------------------------------------------
+app.post('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
+  try {
+    const user = authService.createUserByAdmin(req.body || {});
+    res.status(201).json({
+      message: `User "${user.username}" created (email pre-verified)`,
+      user
+    });
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message || 'Failed to create user' });
+  }
+});
+
 app.get('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
   try {
     const users = authService.listUsers().map(u => {

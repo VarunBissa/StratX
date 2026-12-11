@@ -112,6 +112,49 @@ class AuthService {
     return users.map(u => this.sanitizeUser(u));
   }
 
+  createUserByAdmin({ firstName = '', lastName = '', username, email = '', password, role = 'user' } = {}) {
+    const cleanUser = String(username || '').trim();
+    const cleanPass = String(password || '');
+    const cleanFirst = String(firstName || cleanUser || 'Trader').trim();
+    const cleanLast = String(lastName || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase() || `${cleanUser.toLowerCase()}@stratx.local`;
+
+    if (cleanUser.length < 3 || !/^[a-zA-Z0-9_.-]+$/.test(cleanUser)) {
+      throw new Error('Username must be at least 3 characters (letters, numbers, _, ., -)');
+    }
+    if (cleanPass.length < 6) {
+      throw new Error('Password must be at least 6 characters');
+    }
+
+    const users = this.readJson(USERS_FILE, []);
+    if (users.some(u => u.username.toLowerCase() === cleanUser.toLowerCase())) {
+      const err = new Error('Username already exists');
+      err.status = 409;
+      throw err;
+    }
+    if (users.some(u => u.email.toLowerCase() === cleanEmail)) {
+      const err = new Error('Email is already registered');
+      err.status = 409;
+      throw err;
+    }
+
+    const newUser = {
+      id: 'usr_' + crypto.randomBytes(8).toString('hex'),
+      firstName: cleanFirst,
+      lastName: cleanLast,
+      username: cleanUser,
+      email: cleanEmail,
+      passwordHash: this.hashPassword(cleanPass),
+      role: role === 'admin' ? 'admin' : 'user',
+      emailVerified: true,
+      createdAt: new Date().toISOString()
+    };
+
+    users.push(newUser);
+    this.writeJsonAtomic(USERS_FILE, users);
+    return this.sanitizeUser(newUser);
+  }
+
   migrateLegacyDataForUser(userId) {
     const userDir = path.join(USERS_DATA_DIR, userId);
     const markerFile = path.join(DATA_DIR, '.legacy-migrated');

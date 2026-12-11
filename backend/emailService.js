@@ -49,7 +49,9 @@ class EmailService {
     const originalHost = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
     const port = Number(process.env.SMTP_PORT || 587);
     const targetHost = await this.resolveIpv4Host(originalHost);
-    const key = `${targetHost}:${port}:${process.env.SMTP_USER || ''}`;
+    const smtpUser = (process.env.SMTP_USER || '').trim();
+    const smtpPass = (process.env.SMTP_PASS || '').trim();
+    const key = `${targetHost}:${port}:${smtpUser}:${smtpPass.length}`;
 
     if (this.transporter && this.transporterKey === key) {
       return this.transporter;
@@ -74,8 +76,8 @@ class EmailService {
       greetingTimeout: 15000,
       socketTimeout: 20000,
       auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS
+        user: smtpUser,
+        pass: smtpPass
       }
     });
     return this.transporter;

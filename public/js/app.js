@@ -427,7 +427,50 @@ class OptionAnalyzerApp {
         setVal('cfgRiskMaxUtil', t.maxMarginUtilPct);
         const chkSkip = document.getElementById('cfgSkipManualPreview');
         if (chkSkip) chkSkip.checked = Boolean(t.skipManualConsequencePreview);
+        const adminFieldset = document.getElementById('adminAddUserFieldset');
+        if (adminFieldset) {
+          adminFieldset.style.display = StratXAuth.getUser()?.role === 'admin' ? '' : 'none';
+        }
         modal.classList.add('active');
+      });
+    }
+
+    const btnAdminCreateUser = document.getElementById('btnAdminCreateUser');
+    if (btnAdminCreateUser) {
+      btnAdminCreateUser.addEventListener('click', async () => {
+        const firstName = document.getElementById('admNewFirstName')?.value.trim() || '';
+        const lastName = document.getElementById('admNewLastName')?.value.trim() || '';
+        const username = document.getElementById('admNewUsername')?.value.trim() || '';
+        const password = document.getElementById('admNewPassword')?.value || '';
+        const email = document.getElementById('admNewEmail')?.value.trim() || '';
+        const role = document.getElementById('admNewRole')?.value || 'user';
+
+        if (!username || password.length < 6) {
+          this.showToast('Username and a password (min 6 chars) are required', 'error');
+          return;
+        }
+        btnAdminCreateUser.disabled = true;
+        const origTxt = btnAdminCreateUser.textContent;
+        btnAdminCreateUser.textContent = 'Creating...';
+        try {
+          const res = await StratXAuth.authFetch('/api/admin/users', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ firstName, lastName, username, email, password, role })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Failed to create user');
+          this.showToast(data.message || `Created user ${username}`, 'success');
+          ['admNewFirstName', 'admNewLastName', 'admNewUsername', 'admNewPassword', 'admNewEmail'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+          });
+        } catch (err) {
+          this.showToast(err.message, 'error');
+        } finally {
+          btnAdminCreateUser.disabled = false;
+          btnAdminCreateUser.textContent = origTxt;
+        }
       });
     }
     const closeModal = () => modal && modal.classList.remove('active');
