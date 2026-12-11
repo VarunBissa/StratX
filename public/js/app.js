@@ -79,26 +79,9 @@ class OptionAnalyzerApp {
 
     await this.loadOptionChain();
 
-    // Restore saved strategy basket legs if available and matching an index, else default Bull Call Spread
-    let restored = false;
-    if (!skipRestoreLegs) {
-      try {
-        const savedLegsRaw = localStorage.getItem('stratx_active_legs');
-        if (savedLegsRaw) {
-          const parsed = JSON.parse(savedLegsRaw);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            this.legs = parsed;
-            this.syncLegsWithChain(this.chainData);
-            this.recalculateStrategy();
-            restored = true;
-          }
-        }
-      } catch (e) { /* ignore */ }
-    }
-
-    if (!restored) {
-      this.applyStrategyTemplate('bull_call_spread');
-    }
+    // Start with an empty strategy basket on site open (no pre-added legs)
+    this.legs = [];
+    this.recalculateStrategy();
 
     // Start live spot price micro-simulation / polling ticks
     this.startSpotSimulation();
@@ -260,7 +243,12 @@ class OptionAnalyzerApp {
     // Strategy Template Preset change
     const quickStrategySelect = document.getElementById('quickStrategySelect');
     if (quickStrategySelect) {
-      // Populate strategy dropdown
+      // Populate strategy dropdown with empty placeholder
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = '-- Select Strategy --';
+      quickStrategySelect.appendChild(placeholder);
+
       const strats = StrategyTemplates.getStrategyList();
       strats.forEach(s => {
         const opt = document.createElement('option');
@@ -268,6 +256,7 @@ class OptionAnalyzerApp {
         opt.textContent = `${s.name} (${s.type})`;
         quickStrategySelect.appendChild(opt);
       });
+      quickStrategySelect.value = '';
 
       quickStrategySelect.addEventListener('change', (e) => {
         if (e.target.value) {
@@ -844,7 +833,7 @@ class OptionAnalyzerApp {
         this.availableExpiries.forEach(exp => {
           const opt = document.createElement('option');
           opt.value = exp.formatted;
-          opt.textContent = `${exp.formatted} (${exp.daysToExpiry}d)`;
+          opt.textContent = `${exp.formatted} (${exp.daysToExpiry} DTE)`;
           expirySelect.appendChild(opt);
         });
         this.currentExpiry = data.selectedExpiry;
@@ -1313,8 +1302,24 @@ class OptionAnalyzerApp {
             </span>
           </td>
           <td><strong>${leg.optionType}</strong></td>
-          <td><strong>₹${leg.strike.toLocaleString('en-IN')}</strong></td>
-          <td>${leg.expiry || 'Current'}</td>
+          <td>
+            <div class="leg-stepper">
+              <strong>₹${leg.strike.toLocaleString('en-IN')}</strong>
+              <span class="leg-step-btns">
+                <button type="button" class="btn-leg-step" onclick="window.app.stepLegStrike(${idx}, 1)" title="Increase strike (+${this.strikeGap})">▲</button>
+                <button type="button" class="btn-leg-step" onclick="window.app.stepLegStrike(${idx}, -1)" title="Decrease strike (-${this.strikeGap})">▼</button>
+              </span>
+            </div>
+          </td>
+          <td>
+            <div class="leg-stepper">
+              <span>${leg.expiry || 'Current'}</span>
+              <span class="leg-step-btns">
+                <button type="button" class="btn-leg-step" onclick="window.app.stepLegExpiry(${idx}, 1)" title="Next expiry">▲</button>
+                <button type="button" class="btn-leg-step" onclick="window.app.stepLegExpiry(${idx}, -1)" title="Previous expiry">▼</button>
+              </span>
+            </div>
+          </td>
           <td>
             <input type="number" id="legLots_${idx}" name="legLots_${idx}" min="1" max="100" value="${leg.lots || 1}" class="styled-input-sm" style="width:50px;" onchange="window.app.updateLegLots(${idx}, this.value)">
           </td>
@@ -1334,6 +1339,47 @@ class OptionAnalyzerApp {
     });
 
     tbody.innerHTML = html;
+  }
+
+  // Step a leg's strike up/down by one strikeGap directly from the basket table
+  stepLegStrike(idx, dir) {
+    const leg = this.legs[idx];
+    if (!leg) return;
+    const step = Number(this.strikeGap) || 50;
+    leg.strike = Math.max(step, Number(leg.strike) + dir * step);
+    leg.manualPrice = false;
+    leg.customPrice = false;
+
+    const t = Math.max(0.001, (leg.daysToExpiry || 7) / 365);
+    const theo = GreeksEngine.blackScholesPrice(this.spotPrice, leg.strike, t, GreeksEngine.RISK_FREE_RATE, (leg.iv || 14.5) / 100, leg.optionType);
+    leg.price = parseFloat(Math.max(0.05, theo).toFixed(2));
+
+    this.syncLegsWithChain(this.chainData);
+    this.recalculateStrategy();
+    this.resolveOutOfWindowLegQuotes(true);
+  }
+
+  // Step a leg's expiry up/down through availableExpiries directly from the basket table
+  stepLegExpiry(idx, dir) {
+    const leg = this.legs[idx];
+    if (!leg || !Array.isArray(this.availableExpiries) || this.availableExpiries.length === 0) return;
+    const curIdx = Math.max(0, this.availableExpiries.findIndex(e => e.formatted === (leg.expiry || this.currentExpiry)));
+    const nextIdx = Math.max(0, Math.min(this.availableExpiries.length - 1, curIdx + dir));
+    const targetExp = this.availableExpiries[nextIdx];
+    if (!targetExp || targetExp.formatted === leg.expiry) return;
+
+    leg.expiry = targetExp.formatted;
+    leg.daysToExpiry = targetExp.daysToExpiry || 7;
+    leg.manualPrice = false;
+    leg.customPrice = false;
+
+    const t = Math.max(0.001, leg.daysToExpiry / 365);
+    const theo = GreeksEngine.blackScholesPrice(this.spotPrice, leg.strike, t, GreeksEngine.RISK_FREE_RATE, (leg.iv || 14.5) / 100, leg.optionType);
+    leg.price = parseFloat(Math.max(0.05, theo).toFixed(2));
+
+    this.syncLegsWithChain(this.chainData);
+    this.recalculateStrategy();
+    this.resolveOutOfWindowLegQuotes(true);
   }
 
   // Render Scenario Analysis Matrix Table

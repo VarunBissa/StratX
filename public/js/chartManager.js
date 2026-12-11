@@ -65,13 +65,7 @@ class PayoffChartManager {
 
     ctx.clearRect(0, 0, w, h);
 
-    if (this.points.length < 2) {
-      ctx.fillStyle = '#6e7681';
-      ctx.font = '12px "Plus Jakarta Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('Add strategy legs or select a template to visualize payoff curve', w / 2, h / 2);
-      return;
-    }
+    const hasCurves = Array.isArray(this.points) && this.points.length >= 2;
 
     const padLeft = w < 460 ? 68 : 64;
     const padRight = 24;
@@ -80,26 +74,30 @@ class PayoffChartManager {
     const plotW = w - padLeft - padRight;
     const plotH = h - padTop - padBottom;
 
-    // Determine min/max ranges
-    const minX = this.points[0].price;
-    const maxX = this.points[this.points.length - 1].price;
+    // Determine min/max ranges (spot-centered grid even when no legs are added)
+    const fallbackSpot = this.spotPrice > 0 ? this.spotPrice : 24350;
+    const minX = hasCurves ? this.points[0].price : Math.floor(fallbackSpot * 0.88);
+    const maxX = hasCurves ? this.points[this.points.length - 1].price : Math.ceil(fallbackSpot * 1.12);
 
-    let minY = Infinity;
-    let maxY = -Infinity;
+    let minY = -3000;
+    let maxY = 3000;
 
-    this.points.forEach(pt => {
-      if (pt.pnlExpiry < minY) minY = pt.pnlExpiry;
-      if (pt.pnlExpiry > maxY) maxY = pt.pnlExpiry;
-      if (pt.pnlTarget < minY) minY = pt.pnlTarget;
-      if (pt.pnlTarget > maxY) maxY = pt.pnlTarget;
-    });
-
-    // Ensure zero is in view and add 15% margin
-    minY = Math.min(minY, 0);
-    maxY = Math.max(maxY, 0);
-    const yMargin = Math.max(500, (maxY - minY) * 0.15);
-    minY -= yMargin;
-    maxY += yMargin;
+    if (hasCurves) {
+      minY = Infinity;
+      maxY = -Infinity;
+      this.points.forEach(pt => {
+        if (pt.pnlExpiry < minY) minY = pt.pnlExpiry;
+        if (pt.pnlExpiry > maxY) maxY = pt.pnlExpiry;
+        if (pt.pnlTarget < minY) minY = pt.pnlTarget;
+        if (pt.pnlTarget > maxY) maxY = pt.pnlTarget;
+      });
+      // Ensure zero is in view and add 15% margin
+      minY = Math.min(minY, 0);
+      maxY = Math.max(maxY, 0);
+      const yMargin = Math.max(500, (maxY - minY) * 0.15);
+      minY -= yMargin;
+      maxY += yMargin;
+    }
 
     // Coordinate mapping functions
     const mapX = (price) => padLeft + ((price - minX) / (maxX - minX)) * plotW;
@@ -175,33 +173,35 @@ class PayoffChartManager {
     }
 
     // 3. Draw Target Date Payoff Curve (Dashed Amber)
-    ctx.save();
-    ctx.strokeStyle = '#d29922';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    this.points.forEach((pt, i) => {
-      const x = mapX(pt.price);
-      const y = mapY(pt.pnlTarget);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-    ctx.restore();
+    if (hasCurves) {
+      ctx.save();
+      ctx.strokeStyle = '#d29922';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      this.points.forEach((pt, i) => {
+        const x = mapX(pt.price);
+        const y = mapY(pt.pnlTarget);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.restore();
 
-    // 4. Draw Expiry Payoff Curve (Solid Blue / Gradient)
-    ctx.save();
-    ctx.strokeStyle = '#388bfd';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    this.points.forEach((pt, i) => {
-      const x = mapX(pt.price);
-      const y = mapY(pt.pnlExpiry);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-    ctx.restore();
+      // 4. Draw Expiry Payoff Curve (Solid Blue / Gradient)
+      ctx.save();
+      ctx.strokeStyle = '#388bfd';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      this.points.forEach((pt, i) => {
+        const x = mapX(pt.price);
+        const y = mapY(pt.pnlExpiry);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // 5. Draw Current Spot Price Line
     if (this.spotPrice >= minX && this.spotPrice <= maxX) {
@@ -261,7 +261,7 @@ class PayoffChartManager {
     });
 
     // 7. Interactive Mouse Crosshair & Tooltip
-    if (this.mousePos && this.mousePos.x >= padLeft && this.mousePos.x <= w - padRight) {
+    if (hasCurves && this.mousePos && this.mousePos.x >= padLeft && this.mousePos.x <= w - padRight) {
       const cursorX = this.mousePos.x;
       const hoveredPrice = minX + ((cursorX - padLeft) / plotW) * (maxX - minX);
 

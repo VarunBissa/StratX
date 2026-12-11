@@ -533,7 +533,7 @@ class StockDetailManager {
 
     const expSel = document.getElementById('sdExpirySelect');
     if (expSel && Array.isArray(data.availableExpiries) && expSel.options.length === 0) {
-      expSel.innerHTML = data.availableExpiries.map(e => `<option value="${e.formatted}">${e.formatted} (${e.daysToExpiry}d)</option>`).join('');
+      expSel.innerHTML = data.availableExpiries.map(e => `<option value="${e.formatted}">${e.formatted} (${e.daysToExpiry} DTE)</option>`).join('');
       this.currentExpiry = data.selectedExpiry;
       expSel.value = this.currentExpiry;
     }

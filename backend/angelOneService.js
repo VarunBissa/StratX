@@ -245,7 +245,7 @@ class AngelOneService extends EventEmitter {
         clientcode: this.clientCode,
         feedtype: this.feedToken
       });
-      ws.reconnection('exponential', 2000, 2);
+      ws.reconnection('simple', 15000, 1);
 
       ws.on('tick', (tick) => {
         if (!tick || !tick.token || tick === 'pong') return;
@@ -874,7 +874,10 @@ class AngelOneService extends EventEmitter {
       }
     });
 
-    const availableExpiries = Array.from(expMap.values()).sort((a, b) => a.ts - b.ts).slice(0, 6);
+    const availableExpiries = Array.from(expMap.values())
+      .sort((a, b) => a.ts - b.ts)
+      .filter((e, idx) => idx < 6 || e.daysToExpiry <= 90)
+      .slice(0, 12);
     if (availableExpiries.length === 0) {
       return generateSimulatedOptionChain(upperSym, requestedExpiry, spot, changePct);
     }
@@ -895,8 +898,8 @@ class AngelOneService extends EventEmitter {
     });
 
     const atmIdx = Math.max(0, uniqueStrikes.indexOf(atmStrike));
-    const startIdx = Math.max(0, atmIdx - 12);
-    const endIdx = Math.min(uniqueStrikes.length - 1, atmIdx + 12);
+    const startIdx = Math.max(0, atmIdx - 40);
+    const endIdx = Math.min(uniqueStrikes.length - 1, atmIdx + 40);
     const selectedStrikes = uniqueStrikes.slice(startIdx, endIdx + 1);
     const strikeSet = new Set(selectedStrikes);
 
@@ -1523,25 +1526,48 @@ function computeFallbackGreeks(spot, strike, t, r, iv, type) {
 
 function generateExpiryDates() {
   const expiries = [];
+  const seen = new Set();
   const now = new Date();
-  let current = new Date(now);
+  const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+  const pushExpiry = (dt) => {
+    const day = String(dt.getDate()).padStart(2, '0');
+    const monthStr = months[dt.getMonth()];
+    const year = dt.getFullYear();
+    const formatted = `${day}-${monthStr}-${year}`;
+    if (seen.has(formatted)) return;
+    seen.add(formatted);
+    const exactDays = Math.max(0.5, (dt - now) / (1000 * 60 * 60 * 24));
+    expiries.push({
+      date: dt.toISOString().split('T')[0],
+      formatted,
+      daysToExpiry: Math.max(1, Math.round(exactDays)),
+      exactDaysToExpiry: parseFloat(exactDays.toFixed(4))
+    });
+  };
+
+  // First 4 weekly Thursday expiries
+  const current = new Date(now);
   while (expiries.length < 4) {
     current.setDate(current.getDate() + 1);
     if (current.getDay() === 4) {
-      const day = String(current.getDate()).padStart(2, '0');
-      const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-      const monthStr = months[current.getMonth()];
-      const year = current.getFullYear();
-      const exactDays = Math.max(0.5, (current - now) / (1000 * 60 * 60 * 24));
-      expiries.push({
-        date: current.toISOString().split('T')[0],
-        formatted: `${day}-${monthStr}-${year}`,
-        daysToExpiry: Math.max(1, Math.round(exactDays)),
-        exactDaysToExpiry: parseFloat(exactDays.toFixed(4))
-      });
+      pushExpiry(new Date(current));
     }
   }
-  return expiries;
+
+  // Monthly (last-Thursday) expiries out to ~90 DTE (covers 45-60+ DTE)
+  for (let mOffset = 1; mOffset <= 3; mOffset++) {
+    const lastDay = new Date(now.getFullYear(), now.getMonth() + mOffset + 1, 0);
+    while (lastDay.getDay() !== 4) {
+      lastDay.setDate(lastDay.getDate() - 1);
+    }
+    const dte = (lastDay - now) / (1000 * 60 * 60 * 24);
+    if (dte >= 28 && dte <= 95) {
+      pushExpiry(lastDay);
+    }
+  }
+
+  return expiries.sort((a, b) => a.daysToExpiry - b.daysToExpiry);
 }
 
 function generateSimulatedOptionChain(symbol, expiryDate, spotOverride = null, changePctOverride = 0) {
@@ -1556,7 +1582,7 @@ function generateSimulatedOptionChain(symbol, expiryDate, spotOverride = null, c
   const r = 0.07;
 
   const strikes = [];
-  for (let i = -12; i <= 12; i++) strikes.push(atmStrike + (i * strikeGap));
+  for (let i = -40; i <= 40; i++) strikes.push(atmStrike + (i * strikeGap));
 
   let totalCeOi = 0, totalPeOi = 0, maxPainStrike = atmStrike, minLoss = Infinity;
 

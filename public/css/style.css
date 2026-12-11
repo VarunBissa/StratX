@@ -4183,3 +4183,21 @@ select.styled-select,
 .conseq-warn-high { background: rgba(239, 68, 68, 0.12); border-color: #ef4444; color: #fca5a5; }
 .conseq-warn-medium { background: rgba(245, 158, 11, 0.12); border-color: #f59e0b; color: #fcd34d; }
 .conseq-warn-info { background: rgba(59, 130, 246, 0.12); border-color: #3b82f6; color: #93c5fd; }
+
+/* Active Strategy Basket Strike & Expiry Stepper Arrows */
+.leg-stepper { display: inline-flex; align-items: center; gap: 6px; }
+.leg-step-btns { display: inline-flex; flex-direction: column; gap: 1px; line-height: 1; }
+.btn-leg-step {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-size: 8px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.btn-leg-step:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-primary, #388bfd);
+}
